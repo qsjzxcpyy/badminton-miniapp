@@ -8,11 +8,12 @@
 ## 开发者工具配置
 
 1. 使用微信开发者工具导入仓库根目录 `badminton-miniapp`。
-2. `miniprogram/config.js` 已配置环境 `YOUR_CLOUD_ENV_ID`。在开发者工具云开发面板选择同一个环境，并确认该环境已授权给当前小程序 AppID `wx0000000000000000`。
+2. 将 `miniprogram/config.js` 中的 `YOUR_CLOUD_ENV_ID` 替换为自己的云环境 ID，并在 `project.config.json` 中填写自己的 AppID。在开发者工具云开发面板选择同一个环境，并确认已授权给当前小程序。
 3. 在该环境创建数据库集合 `matches` 和 `rosters`（默认参赛名单）。两个集合都设置为“所有用户不可读写”，由云函数执行身份校验后访问；不要开放客户端直接读取，否则可能暴露球员等级和创建者信息。
 4. 右键 `cloudfunctions/match`，选择“上传并部署：云端安装依赖”，部署目标必须是上述环境。本地写入环境 ID 不会自动创建环境、数据库或部署云函数。
-5. 小程序启动时在 `app.js` 调用一次 `wx.cloud.init({ env: config.envId, traceUser: true })`；云函数保留 `cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })`，使用函数实际部署的环境，不硬编码另一套数据库环境。
-6. 点击编译，先创建比赛，再把体验版二维码发给已加入体验成员的朋友。
+5. 在「云开发 → 云函数 → match → 配置」将超时时间设为 **20 秒**并保存。2026-11-05 实测原有 3 秒上限会触发 `FUNCTIONS_TIME_LIMIT_EXCEEDED`；只验证 `getMatch` 成功不足以验证排赛。部署后应复查该云端配置，并在独立测试比赛中实际验证重开、重排和加赛。
+6. 小程序启动时在 `app.js` 调用一次 `wx.cloud.init({ env: config.envId, traceUser: true })`；云函数保留 `cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })`，使用函数实际部署的环境，不硬编码另一套数据库环境。
+7. 点击编译，先创建比赛，再把体验版二维码发给已加入体验成员的朋友。
 
 ## 数据安全边界
 
@@ -70,3 +71,9 @@
 加赛仍沿用完整现有赛程和比分，含历史的续排在满足局数、休息、连打和实力约束后，探索多个质量相近方案并规范化去重。等级冲突时先限制均衡兜底的数量，再从完整方案中随机选择，避免每次追加 5 局选回固定分组。代码位于共享排赛器，微信侧通过更新 match 云函数生效，小程序页面无需改动。
 
 审计：node scripts/audit-scheduler-extension.cjs 2；2356 个连续加赛案例通过。人员变动审计：node scripts/audit-scheduler-history.cjs；576 个案例通过。详细规则和证据见 docs/superpowers/specs/2026-10-10-scheduler-extension.md 及 docs/verification/2026-10-10-scheduler-extension-verification.md。
+
+## 连打恢复与等级局分配（2026-11-05）
+
+首次排赛、重排、重新开始和加赛统一调用 `match/scheduler.cjs`，由 `frontend/src/scheduler.js` 打包生成。算法更新只作用于新生成的对局，不自动替换已保存赛程。重排保留已完成和当前局；加赛保留全部旧局；重新开始会清除原赛程、比分及排名。
+
+八人及以上保持无三连打、任意五局最多上场三局、连打后休息两局。四中、两高、两低的完整新赛程额外优化中水平高中局次数与同时连打，保持局数、实力分队及搭档覆盖。保留历史时不保证达到新开赛程的全部优化指标，也不宣称总连打已最少。验证范围及限制见 [本轮验证记录](docs/verification/2026-11-05-scheduler-release.md)。

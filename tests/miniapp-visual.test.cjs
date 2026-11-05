@@ -28,8 +28,8 @@ test('each main view exposes the same core information as the web reference', ()
   for (const name of ['court-card', 'next-card', 'quick-stats', 'schedule-row', 'ranking-hero', 'ranking-row', 'admin-panel', 'bottom-nav']) {
     assert.match(markup, new RegExp(`class="[^"]*${name}`), `missing ${name}`)
   }
-  assert.match(markup, /\{\{currentRound\.team1\}\}/)
-  assert.match(markup, /\{\{currentRound\.team2\}\}/)
+  assert.match(markup, /\{\{currentRound\.team1Players\}\}/)
+  assert.match(markup, /\{\{currentRound\.team2Players\}\}/)
 })
 
 test('every static WXML class has a matching WXSS rule', () => {

@@ -25,6 +25,109 @@ function matchWithSchedule(levels) {
   const rounds=buildSchedule({players,roundCount:15,random:rng(3)}).map((r,i)=>({...r,id:i+1,seq:i+1,status:i===0?'active':'pending',score1:null,score2:null}))
   return {_id:'local',creatorOpenId:'creator',revision:2,players,rounds}
 }
+
+for (const action of ['restartMatch', 'generateSchedule', 'extendSchedule']) {
+  test(`${action} balances the seven-player mixed roster and keeps existing results when applicable`, async () => {
+    for (let seed = 1; seed <= 4; seed++) {
+      const match = matchWithSchedule('HHMMXLL')
+      match.rounds[0] = { ...match.rounds[0], status: 'completed', score1: 21, score2: 18 }
+      match.rounds[1].status = 'active'
+      const prefix = structuredClone(match.rounds.slice(0, 2))
+      const { call, stored } = harness(match, seed)
+      await call({ action, matchId: 'local', revision: match.revision, count: 5 })
+      const weights = { H: 3, M: 2, X: 1.5, L: 1 }
+      const weight = id => weights[stored.players.find(p => p.id === id).level]
+      const added = action === 'extendSchedule' ? stored.rounds.slice(15) : action === 'generateSchedule' ? stored.rounds.slice(2) : stored.rounds
+      assert.ok(added.every(r => Math.abs(weight(r.p1) + weight(r.p2) - weight(r.p3) - weight(r.p4)) <= 0.5), `seed ${seed}`)
+      assert.equal(stored.rounds.filter(r => r.status === 'active').length, 1)
+      const m = analyze(stored.players, stored.rounds)
+      assert.ok(m.spread <= 1 && m.maxStreak <= 2 && m.maxRest <= 2)
+      if (action !== 'restartMatch') assert.deepEqual(structuredClone(stored.rounds.slice(0, 2)), prefix)
+    }
+  })
+}
+// Same anonymized cloud revision 140 as tests/scheduler-rolling-workload.test.cjs.
+// Player 3 already appears four times in rounds 4-8; retained history is immutable.
+function rollingWorkloadMatch(current = 7) {
+  const players = [...'MMMXLLHH'].map((level, i) => ({ id: i + 1, name: `P${i + 1}`, level, status: 'active' }))
+  const rounds = [[2,8,3,7],[1,5,4,6],[1,8,2,7],[3,6,4,5],[1,7,3,8],
+    [2,6,4,5],[1,6,3,5],[2,7,3,8],[1,4,2,5],[3,5,4,6],
+    [1,7,2,8],[2,5,4,6],[1,8,3,7],[1,6,4,5],[2,7,3,8]]
+    .map(([p1, p2, p3, p4], i) => ({
+      p1, p2, p3, p4, id: i + 1, seq: i + 1,
+      status: i < current ? 'completed' : i === current ? 'active' : 'pending',
+      score1: i < current ? 21 : null, score2: i < current ? 18 : null
+    }))
+  return { _id: 'local', name: 'Rolling workload', inviteCode: '123456', creatorOpenId: 'creator', revision: 2, players, rounds }
+}
+
+for (const scenario of [
+  { action: 'restartMatch', current: 7, retained: 0, label: 'resets legacy results and starts a fresh opening' },
+  { action: 'generateSchedule', current: null, retained: 0, label: 'creates a fresh opening' },
+  { action: 'generateSchedule', current: 0, retained: 1, label: 'preserves the active opening round' },
+  { action: 'generateSchedule', current: 4, retained: 5, label: 'preserves four completed rounds and the current round' },
+  { action: 'generateSchedule', current: 7, retained: 8, label: 'preserves legacy four-in-five history and the current round' },
+  { action: 'extendSchedule', current: 7, retained: 15, label: 'preserves completed, active and pending history' },
+  { action: 'extendSchedule', current: 15, retained: 15, label: 'preserves finished history and activates the first added round' }
+]) {
+  test(`${scenario.action} enforces rolling5 for MMMXLLHH and ${scenario.label}`, async t => {
+    for (let seed = 1; seed <= 8; seed++) {
+      await t.test(`seed ${seed}`, async () => {
+        const { action, current, retained } = scenario
+        const match = rollingWorkloadMatch(current)
+        if (current === null) match.rounds = []
+        const before = structuredClone(match)
+        const { call, stored } = harness(match, seed)
+        const result = await call({ action, matchId: 'local', revision: 2, roundCount: 15, count: 5 })
+        assert.equal(result.ok, true)
+        assert.equal(stored.revision, 3)
+        assert.equal(result.match.revision, 3)
+        assert.equal(stored.rounds.length, action === 'extendSchedule' ? 20 : 15)
+        assert.deepEqual(stored.players, before.players)
+        assert.equal(stored.inviteCode, before.inviteCode)
+        assert.equal(stored.name, before.name)
+        assert.deepEqual(structuredClone(stored.rounds.slice(0, retained)), before.rounds.slice(0, retained))
+
+        const firstActive = action === 'restartMatch' || current === null ? 0 : current
+        assert.deepEqual(structuredClone(stored.rounds.filter(r => r.status === 'active').map(r => r.id)), [stored.rounds[firstActive].id])
+        assert.ok(stored.rounds.slice(firstActive + 1).every(r => r.status === 'pending'))
+        assert.deepEqual(structuredClone(result.match.rounds), structuredClone(stored.rounds))
+
+        const added = stored.rounds.slice(retained)
+        assert.equal(added.length, action === 'extendSchedule' ? 5 : 15 - retained)
+        for (const [i, round] of added.entries()) {
+          const participants = [round.p1, round.p2, round.p3, round.p4]
+          assert.equal(new Set(participants).size, 4)
+          assert.ok(participants.every(id => stored.players.some(p => p.id === id && p.status === 'active')))
+          assert.equal(round.seq, retained + i + 1)
+          assert.equal(round.score1, null)
+          assert.equal(round.score2, null)
+        }
+        if (action === 'restartMatch') {
+          const oldIds = new Set(before.rounds.map(r => r.id))
+          assert.ok(stored.rounds.every(r => !oldIds.has(r.id)))
+          assert.ok(result.match.ranking.every(p => p.net === 0 && p.wins === 0 && p.games === 0))
+        }
+        if (retained === 0) {
+          const opening = stored.rounds[0]
+          const next = stored.rounds[1]
+          assert.ok([opening.p1, opening.p2, opening.p3, opening.p4].every(id => ![next.p1, next.p2, next.p3, next.p4].includes(id)))
+        }
+
+        // Include boundary windows ending in new rounds; old violations stay untouched.
+        assert.deepEqual(require('../../../scripts/audit-scheduler.cjs').recoveryViolations(stored.players, stored.rounds, retained), [])
+        for (let end = Math.max(4, retained); end < stored.rounds.length; end++) {
+          const window = stored.rounds.slice(end - 4, end + 1)
+          for (const player of stored.players) {
+            const appearances = window.filter(r => [r.p1, r.p2, r.p3, r.p4].includes(player.id)).length
+            assert.ok(appearances <= 3, `${action}, seed ${seed}, player ${player.id}, rounds ${end - 3}-${end + 1}: ${appearances}/5`)
+          }
+        }
+      })
+    }
+  })
+}
+
 test('cloud extension counts all scheduled rounds and preserves the existing pending schedule',async()=>{
   for(const levels of ['MMMMMM','MMMMMMM','HHMMMXLL','HHMMMXLLL']) {
     const match=matchWithSchedule(levels), original=JSON.stringify(match.rounds)
@@ -220,4 +323,81 @@ test('cloud extendSchedule uses varied real continuations and retains saved scor
     }
     assert.ok(plans.size>=3,levels+': '+plans.size+' real continuations')
   }
+})
+
+
+for (const action of ['generateSchedule', 'restartMatch']) {
+  test(`removing a scheduled player then ${action} synchronizes rankings for all viewers`, async () => {
+    const match = matchWithSchedule('HHMMMXLLM')
+    match.inviteCode = '123456'
+    const players = match.players.map(player => ({ ...player, status: player.id === 9 ? 'withdrawn' : 'active' }))
+    const { call, stored } = harness(match)
+    await call({ action: 'savePlayers', matchId: 'local', revision: 2, players })
+    const result = await call({ action, matchId: 'local', revision: 3 })
+    assert.deepEqual(result.match.ranking.map(p => p.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8])
+    assert.equal(stored.players.find(p => p.id === 9).status, 'withdrawn')
+    assert.ok(stored.rounds.filter(r => r.status === 'pending').every(r => ![r.p1, r.p2, r.p3, r.p4].includes(9)))
+    if (action === 'restartMatch') {
+      assert.ok(stored.rounds.every(r => ![r.p1, r.p2, r.p3, r.p4].includes(9)))
+      assert.ok(result.match.ranking.every(p => p.net === 0 && p.wins === 0 && p.games === 0))
+    }
+    for (const openId of ['creator', 'guest']) {
+      const viewer = harness(stored, 9, { openId })
+      for (const query of [{ action: 'getMatch', matchId: 'local' }, { action: 'joinMatch', inviteCode: '123456' }]) {
+        const snapshot = (await viewer.call(query)).match
+        assert.deepEqual(snapshot.ranking.map(p => p.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8])
+        assert.equal(snapshot.players.length, 9)
+      }
+    }
+  })
+}
+
+test('cloud score corrections and repeated submissions preserve a single current round', async () => {
+  const { call, stored } = harness(matchWithSchedule('MMMMMMMM'))
+  const score = roundId => call({ action: 'saveScore', matchId: 'local', roundId, score1: 21, score2: 18 })
+  await score(1)
+  await score(1)
+  assert.deepEqual(stored.rounds.filter(r => r.status === 'active').map(r => r.id), [2])
+  const before = structuredClone(stored)
+  await assert.rejects(score(3), /\u8bf7\u5237\u65b0\u540e\u91cd\u8bd5/)
+  assert.deepEqual(stored, before)
+  await score(2)
+  assert.deepEqual(stored.rounds.filter(r => r.status === 'active').map(r => r.id), [3])
+})
+
+test('reading legacy duplicate actives preserves the database and score saving repairs it', async () => {
+  const match = matchWithSchedule('MMMMMMMM')
+  match.rounds[0].status = 'completed'
+  match.rounds[0].score1 = 21
+  match.rounds[0].score2 = 18
+  match.rounds[1].status = 'active'
+  match.rounds[2].status = 'active'
+  const { call, stored } = harness(match)
+  const before = structuredClone(stored)
+  const result = await call({ action: 'getMatch', matchId: 'local' })
+  assert.deepEqual(result.match.rounds.filter(r => r.status === 'active').map(r => r.id), [2])
+  assert.deepEqual(stored, before)
+  await call({ action: 'saveScore', matchId: 'local', roundId: 1, score1: 22, score2: 20 })
+  assert.deepEqual(stored.rounds.filter(r => r.status === 'active').map(r => r.id), [2])
+  assert.equal(stored.rounds[0].score1, 22)
+})
+
+for (const action of ['generateSchedule', 'extendSchedule']) {
+  test(`${action} repairs legacy duplicate actives while preserving the current round`, async () => {
+    const match = matchWithSchedule('MMMMMMMM')
+    match.rounds[1].status = 'active'
+    const { call, stored } = harness(match)
+    await call({ action, matchId: 'local', revision: match.revision, count: 5 })
+    assert.deepEqual(stored.rounds.filter(r => r.status === 'active').map(r => r.id), [1])
+    assert.deepEqual(structuredClone(stored.rounds[0]), match.rounds[0])
+  })
+}
+
+test('concurrent submissions use the revision guard and never activate two rounds', async () => {
+  const { call, stored } = harness(matchWithSchedule('MMMMMMMM'))
+  const request = { action: 'saveScore', matchId: 'local', roundId: 1, score1: 21, score2: 18 }
+  const results = await Promise.allSettled([call(request), call(request)])
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(results.filter(r => r.status === 'rejected').length, 1)
+  assert.deepEqual(stored.rounds.filter(r => r.status === 'active').map(r => r.id), [2])
 })

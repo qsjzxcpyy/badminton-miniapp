@@ -95,7 +95,10 @@ test('late ninth player can catch up within achievable extension quotas', () => 
       const m=analyze(players,added), full=analyze(players,[...previousRounds,...added])
       assert.ok(full.maxStreak<=2, `seed ${seed}, count ${roundCount}: boundary streak`)
       assert.ok(m.maxRest<=3); assert.ok(m.maxRestAfterDouble<=2)
-      assert.ok(m.counts[8]>=Math.floor(roundCount*2/3), `newcomer catch-up: ${m.counts}`)
+      // Catch up as far as the new short-term safety cap allows, rather than
+      // forcing the late arrival to play two thirds of every extension.
+      assert.ok(m.counts[8]>=Math.floor(roundCount/2), `newcomer catch-up: ${m.counts}`)
+      assert.equal(require('../scripts/audit-scheduler.cjs').rollingViolations(players, previousRounds.concat(added), previousRounds.length).length, 0)
       assert.ok(Math.max(...full.counts.slice(0,8))-Math.min(...full.counts.slice(0,8))<=1)
     }
   }

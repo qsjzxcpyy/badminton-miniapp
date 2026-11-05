@@ -64,7 +64,7 @@ const capture = (name, selector) => {
   assert.ok(fs.existsSync(result.path))
   console.log('PASS screenshot: ' + name)
 }
-const players = ['齐诗郡','陆娆','陈谭玲','庞旖旎','李明','王小羽','长名字测试球友','周小川']
+const players = ['球员D','球员F','球员B','球员E','球员K','球员L','长名字测试球友','球员M']
   .map((name,i) => ({ id:i+1, name, level:['H','M','X','L'][i%4], status:'active' }))
 const fixture = { id:'layout-fixture-only', name:'周末羽球局', inviteCode:'246810', revision:1, players,
   rounds:[

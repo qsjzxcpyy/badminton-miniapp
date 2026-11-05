@@ -62,7 +62,7 @@ function deferred() {
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 // Keep the real page, cloud actions and scheduler; delay only local transport.
-function cloudPage(levels = 'MMMMMMMM', withSchedule = false) {
+function cloudPage(levels = 'MMMMMMMM', withSchedule = false, wx = {}) {
   const { buildSchedule } = require('../cloudfunctions/match/scheduler.cjs')
   const { rng } = require('../scripts/audit-scheduler.cjs')
   const players = [...levels].map((level, i) => ({ id: i + 1, name: `P${i + 1}`, level, status: 'active' }))
@@ -86,7 +86,7 @@ function cloudPage(levels = 'MMMMMMMM', withSchedule = false) {
     exports, Date, Math: math,
     require: name => name === 'wx-server-sdk' ? cloud : require(path.resolve(directory, name))
   })
-  const page = loadPage(), requests = [], saveGates = []
+  const page = loadPage(wx), requests = [], saveGates = []
   page.call = async (action, payload) => {
     const request = structuredClone({ action, ...payload })
     requests.push(request)
@@ -228,6 +228,8 @@ test('a save response preserves a newer name draft that has not been queued for 
   assert.equal(page.data.players[0].name, 'New draft')
   assert.equal(page.data.adminPlayers[0].name, 'New draft')
   assert.equal(page.data.match.revision, 3)
+  await page.refresh()
+  assert.equal(page.data.players[0].name, 'New draft', 'later polling must also preserve the unacknowledged draft')
   await page.savePlayerEdits()
   assert.equal(stored.players[0].name, 'New draft')
 })
@@ -575,4 +577,441 @@ test('a real SDK rejection during generation reaches the friendly page error and
   assert.equal(await page.generateSchedule(), false)
   assert.equal(page.data.error, '至少需要 4 名参赛球员，请先添加或恢复球员后再排赛')
   assert.equal(page.data.scheduleBusy, false)
+})
+
+
+test('deleting a scheduled player updates visible rankings through restart, polling and rejoining', async () => {
+  const { page, stored } = cloudPage('HHMMMXLLM', true)
+  page.setData({ isCreator: true })
+  await page.refresh()
+  assert.equal(page.data.rankingRows.length, 9)
+  await page.removePlayer({ currentTarget: { dataset: { id: 9 } } })
+  assert.equal(page.data.playerCount, 8)
+  assert.equal(page.data.rankingRows.length, 8)
+  assert.ok(page.data.rankingRows.every(p => p.id !== 9))
+  assert.equal(stored.players.find(p => p.id === 9).status, 'withdrawn')
+  page.confirmRestart = async () => true
+  const result = await page.restartMatch()
+  assert.equal(result.ok, true)
+  await page.refresh()
+  assert.equal(page.data.ranking.length, 8)
+  assert.equal(page.data.rankingRows.length, 8)
+  assert.deepEqual(page.data.rankingRows.map(p => p.rankLabel), ['01', '02', '03', '04', '05', '06', '07', '08'])
+  assert.ok(page.data.rankingRows.every(p => p.games === 0 && p.net === 0))
+  page.setData({ newPlayerName: 'P9' })
+  await page.addPlayer()
+  assert.equal(page.data.rankingRows.length, 9)
+  assert.equal(page.data.rankingRows.find(p => p.id === 9).games, 0)
+  assert.equal(stored.players.length, 9)
+})
+
+test('editing history keeps one current round until its own score is submitted', async () => {
+  const { page, stored } = cloudPage('MMMMMMMM', true)
+  await page.saveScore(1, '21', '18')
+  page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '12' } })
+  page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '10' } })
+  page.openEdit({ currentTarget: { dataset: { id: 1 } } })
+  page.setData({ editScore1: '22', editScore2: '20' })
+  await page.saveEdit()
+  assert.equal(page.data.currentRound.id, 2)
+  assert.equal(page.data.rounds.filter(r => r.status === 'active').length, 1)
+  page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '12' } })
+  page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '10' } })
+  await page.refresh()
+  assert.equal(page.data.currentRound.id, 2)
+  assert.equal(page.data.score1, '12')
+  assert.equal(page.data.score2, '10')
+  await page.submitScore()
+  assert.equal(page.data.currentRound.id, 3)
+  assert.equal(page.data.rounds.filter(r => r.status === 'active').length, 1)
+  assert.equal(stored.rounds[1].score1, 12)
+})
+
+test('refresh recovers legacy duplicate on-court rows without changing previous scores', async () => {
+  const { page, stored } = cloudPage('MMMMMMMM', true)
+  stored.rounds[0] = { ...stored.rounds[0], status: 'completed', score1: 21, score2: 18 }
+  stored.rounds[1].status = 'active'
+  stored.rounds[2].status = 'active'
+  for (let i = 0; i < 3; i++) {
+    await page.refresh()
+    assert.equal(page.data.currentRound.id, 2)
+    assert.equal(page.data.rounds.filter(r => r.status === 'active').length, 1)
+    assert.equal(page.data.rounds[0].score1, 21)
+  }
+})
+
+test('historical score baselines retain the original target through polling, edits and retries', async () => {
+  const { page, stored, requests } = cloudPage('MMMMMMMM', true)
+  await page.saveScore(1, '21', '18')
+  page.openEdit({ currentTarget: { dataset: { id: 1 } } })
+  stored.rounds[0].score1 = 22
+  stored.rounds[0].score2 = 20
+  stored.revision++
+  await page.refresh()
+  page.onInput({ currentTarget: { dataset: { field: 'editScore1' } }, detail: { value: '23' } })
+  await page.saveEdit()
+  assert.equal(stored.rounds[0].score1, 22, 'the old editor must not overwrite the other phone')
+  await page.saveEdit()
+  assert.equal(stored.revision, 4)
+  assert.equal(page.data.editScore1, '23')
+  assert.match(page.data.error, /核对/)
+  for (const request of requests.filter(r => r.action === 'saveScore').slice(1)) {
+    assert.equal(request.revision, undefined)
+    assert.equal(request.scoreBaseline.id, 1)
+    assert.equal(request.scoreBaseline.status, 'completed')
+    assert.equal(request.scoreBaseline.score1, 21)
+    assert.equal(request.scoreBaseline.score2, 18)
+  }
+  page.closeEdit()
+  page.openEdit({ currentTarget: { dataset: { id: 1 } } })
+  page.onInput({ currentTarget: { dataset: { field: 'editScore1' } }, detail: { value: '24' } })
+  await page.saveEdit()
+  assert.equal(stored.rounds[0].score1, 24, 'explicitly reopening starts a fresh editor')
+  assert.equal(requests.at(-1).scoreBaseline.score1, 22)
+  assert.equal(requests.at(-1).scoreBaseline.score2, 20)
+})
+
+for (const firstEdit of ['input', 'stepper']) {
+  test(`current score drafts begun by ${firstEdit} survive unrelated polling and roster saves`, async () => {
+    const { page, stored, requests } = cloudPage('MMMMMMMM', true)
+    if (firstEdit === 'input') page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '21' } })
+    else page.adjustScore({ currentTarget: { dataset: { field: 'score1', delta: 1 } } })
+    stored.name = 'Changed elsewhere'
+    stored.revision++
+    await page.refresh()
+    page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '18' } })
+    await page.savePlayers()
+    await page.submitScore()
+    assert.equal(stored.rounds[0].status, 'completed')
+    assert.equal(stored.rounds[0].score1, firstEdit === 'input' ? 21 : 1)
+    assert.equal(stored.rounds[0].score2, 18)
+    assert.equal(stored.revision, 5)
+    assert.equal(requests.at(-1).revision, undefined)
+    assert.equal(requests.at(-1).scoreBaseline.status, 'active')
+    assert.equal(requests.at(-1).scoreBaseline.score1, null)
+    assert.equal(page.data.currentRound.id, 2)
+  })
+}
+
+test('saving a historical correction does not block an already edited current score draft', async () => {
+  const { page, stored, requests } = cloudPage('MMMMMMMM', true)
+  await page.saveScore(1, '21', '18')
+  page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '12' } })
+  page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '10' } })
+  page.openEdit({ currentTarget: { dataset: { id: 1 } } })
+  page.setData({ editScore1: '22' })
+  await page.saveEdit()
+  await page.submitScore()
+  assert.equal(stored.rounds[0].score1, 22)
+  assert.equal(stored.rounds[1].status, 'completed')
+  assert.equal(stored.rounds[1].score1, 12)
+  assert.equal(stored.rounds[1].score2, 10)
+  assert.equal(requests.at(-1).revision, undefined)
+  assert.equal(requests.at(-1).scoreBaseline.id, 2)
+  assert.equal(requests.at(-1).scoreBaseline.status, 'active')
+  assert.equal(page.data.currentRound.id, 3)
+})
+
+test('a failed score save cannot acquire a new baseline from polling before retry', async () => {
+  const { page, stored, requests } = cloudPage('MMMMMMMM', true)
+  page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '21' } })
+  page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '18' } })
+  const originalCall = page.call
+  page.call = () => Promise.reject(new Error('network unavailable'))
+  await page.submitScore()
+  page.call = originalCall
+  stored.rounds[0].score1 = 7
+  stored.rounds[0].score2 = 6
+  stored.revision++
+  await page.refresh()
+  await page.submitScore()
+  const scoreRequest = requests.findLast(r => r.action === 'saveScore')
+  assert.equal(scoreRequest.scoreBaseline.score1, null)
+  assert.equal(scoreRequest.scoreBaseline.score2, null)
+  assert.equal(stored.rounds[0].score1, 7)
+  assert.equal(stored.rounds[0].status, 'active')
+  assert.equal(page.data.score1, '21')
+})
+
+test('each new current round starts its own score baseline', async () => {
+  const { page, requests } = cloudPage('MMMMMMMM', true)
+  for (let i = 0; i < 2; i++) {
+    page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '21' } })
+    page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '18' } })
+    await page.submitScore()
+  }
+  assert.deepEqual(requests.filter(r => r.action === 'saveScore').map(r => r.scoreBaseline.id), [1, 2])
+  assert.ok(requests.filter(r => r.action === 'saveScore').every(r => r.revision === undefined && r.scoreBaseline.status === 'active'))
+  assert.equal(page.data.currentRound.id, 3)
+})
+
+test('a historical score draft can save after an unrelated current round is completed remotely', async () => {
+  const { page, stored } = cloudPage('MMMMMMMM', true)
+  await page.saveScore(1, '21', '18')
+  page.openEdit({ currentTarget: { dataset: { id: 1 } } })
+  stored.rounds[1] = { ...stored.rounds[1], status: 'completed', score1: 15, score2: 12 }
+  stored.rounds[2].status = 'active'
+  stored.revision++
+  await page.refresh()
+  page.setData({ editScore1: '22' })
+  await page.saveEdit()
+  assert.equal(stored.rounds[0].score1, 22)
+  assert.equal(stored.rounds[1].score1, 15)
+  assert.equal(page.data.currentRound.id, 3)
+})
+
+for (const confirm of [false, true]) {
+  test(`current score conflict ${confirm ? 'can recover through explicit review and re-entry' : 'preserves the draft when review is cancelled'}`, async () => {
+    let modal
+    const { page, stored, requests } = cloudPage('MMMMMMMM', true, { showModal: options => { modal = options; options.success({ confirm }) } })
+    page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '21' } })
+    page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '18' } })
+    stored.rounds[0].score1 = 7
+    stored.rounds[0].score2 = 6
+    stored.revision++
+    await page.refresh()
+    // Clearing and retyping is ordinary editing, not permission to change the baseline.
+    for (const field of ['score1', 'score2']) page.onInput({ currentTarget: { dataset: { field } }, detail: { value: '' } })
+    page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '22' } })
+    page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '20' } })
+    await page.submitScore()
+    assert.equal(stored.rounds[0].status, 'active')
+    assert.equal(stored.rounds[0].score1, 7)
+    assert.equal(requests.filter(r => r.action === 'saveScore')[0].scoreBaseline.score1, null)
+    assert.equal(modal.confirmText, '核对重填')
+    assert.match(modal.content, /7.*6/)
+    assert.equal(page.data.score1, confirm ? '' : '22')
+    assert.equal(page.data.score2, confirm ? '' : '20')
+    if (confirm) {
+      page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '22' } })
+      page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '20' } })
+      await page.submitScore()
+      assert.equal(stored.rounds[0].status, 'completed')
+      assert.equal(stored.rounds[0].score1, 22)
+      assert.equal(requests.filter(r => r.action === 'saveScore').at(-1).scoreBaseline.score1, 7)
+    }
+  })
+}
+
+test('a score review confirmation cannot adopt another target update received while its dialog was open', async () => {
+  let modal
+  const { page, stored, requests } = cloudPage('MMMMMMMM', true, { showModal: options => { modal = options } })
+  page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '21' } })
+  page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '18' } })
+  stored.rounds[0].score1 = 7
+  stored.rounds[0].score2 = 6
+  stored.revision++
+  const saving = page.submitScore()
+  await flush()
+  assert.ok(modal)
+  stored.rounds[0].score1 = 9
+  stored.revision++
+  await page.refresh()
+  modal.success({ confirm: true })
+  await saving
+  page.onInput({ currentTarget: { dataset: { field: 'score1' } }, detail: { value: '22' } })
+  page.onInput({ currentTarget: { dataset: { field: 'score2' } }, detail: { value: '20' } })
+  page.call = ((original) => (action, payload) => action === 'getMatch' ? Promise.reject(new Error('offline')) : original(action, payload))(page.call)
+  await page.submitScore()
+  assert.equal(stored.rounds[0].score1, 9)
+  assert.equal(requests.filter(r => r.action === 'saveScore').at(-1).scoreBaseline.score1, 7)
+})
+
+test('an in-flight poll preserves an unsaved name while syncing other names, levels and progress', async () => {
+  const { page, stored } = cloudPage('MMMMMMMM', true)
+  const gate = deferred(), originalCall = page.call
+  page.call = (action, payload) => action === 'getMatch' ? gate.promise : originalCall(action, payload)
+  const refresh = page.refresh()
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: 'New name' } })
+  stored.players[1].name = 'Remote name'
+  stored.players[1].level = 'H'
+  stored.rounds[0] = { ...stored.rounds[0], status: 'completed', score1: 21, score2: 18 }
+  stored.rounds[1].status = 'active'
+  stored.revision++
+  const { publicSnapshot } = require('../cloudfunctions/match/logic.js')
+  gate.resolve({ match: publicSnapshot(structuredClone(stored), true) })
+  await refresh
+  assert.equal(page.data.players[0].name, 'New name')
+  assert.equal(page.data.adminPlayers[0].name, 'New name')
+  assert.equal(page.data.players[1].name, 'Remote name')
+  assert.equal(page.data.players[1].level, 'H')
+  assert.equal(page.data.currentRound.id, 2)
+  assert.equal(page.data.rankingRows.length, 8)
+  await page.savePlayerEdits()
+  assert.equal(stored.players[0].name, 'New name')
+})
+
+test('a failed roster save keeps its name draft through polling until acknowledged', async () => {
+  const { page, stored, saveGates } = cloudPage()
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: 'Draft name' } })
+  const gate = deferred()
+  saveGates.push(gate)
+  const save = page.savePlayerEdits()
+  const rejection = assert.rejects(save, /offline/)
+  await flush()
+  gate.reject(new Error('offline'))
+  await rejection
+  await page.refresh()
+  assert.equal(page.data.players[0].name, 'Draft name')
+  await page.savePlayerEdits()
+  assert.equal(stored.players[0].name, 'Draft name')
+  stored.players[0].name = 'Later remote name'
+  stored.revision++
+  await page.refresh()
+  assert.equal(page.data.players[0].name, 'Later remote name', 'acknowledged drafts must stop shadowing later snapshots')
+})
+
+test('roster name drafts do not leak between matches that reuse player IDs', () => {
+  const { page } = cloudPage()
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: 'Local draft' } })
+  const other = structuredClone(page.data.match)
+  other.id = 'other'
+  other.players[0].name = 'Other match name'
+  page.applySnapshot(other)
+  assert.equal(page.data.players[0].name, 'Other match name')
+})
+
+test('an existing blank name rejects blur saving and polling preserves it for correction', async () => {
+  const { page, stored } = cloudPage('MMMMMMMM', true)
+  const before = JSON.stringify(stored)
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: '  ' } })
+  await assert.rejects(page.savePlayerEdits(), /球员姓名不能为空/)
+  assert.equal(JSON.stringify(stored), before)
+  await page.refresh()
+  assert.equal(page.data.players[0].name, '  ')
+  assert.ok(page.data.error)
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: 'Fixed name' } })
+  await page.savePlayerEdits()
+  assert.equal(stored.players[0].name, 'Fixed name')
+})
+
+test('explicit removal still withdraws a scheduled player after an invalid empty name edit', async () => {
+  const { page, stored } = cloudPage('MMMMMMMM', true)
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: '' } })
+  await assert.rejects(page.savePlayerEdits())
+  await page.removePlayer({ currentTarget: { dataset: { id: 1 } } })
+  assert.equal(stored.players.find(p => p.id === 1).status, 'withdrawn')
+  assert.equal(stored.players.find(p => p.id === 1).name, 'P1')
+  await page.refresh()
+  assert.equal(page.data.players.find(p => p.id === 1).name, 'P1')
+  assert.ok(page.data.rankingRows.every(p => p.id !== 1))
+})
+
+test('a blank new-player input does not create or save a roster entry', async () => {
+  const { page, stored, requests } = cloudPage()
+  page.setData({ newPlayerName: '  ' })
+  await page.addPlayer()
+  assert.equal(requests.length, 0)
+  assert.equal(stored.players.length, 8)
+})
+
+test('conflict review preserves a pending level edit and later queued roster saves', async () => {
+  const { page, stored, saveGates } = cloudPage('MMMMMMMM', true)
+  for (const [field, value] of [['score1', '21'], ['score2', '18']]) page.onInput({ currentTarget: { dataset: { field } }, detail: { value } })
+  stored.rounds[0].score1 = 7
+  stored.rounds[0].score2 = 6
+  stored.revision++
+  await page.refresh()
+  const snapshot = require('../cloudfunctions/match/logic.js').publicSnapshot(structuredClone(stored), true)
+  const readGate = deferred(), writeGate = deferred(), originalCall = page.call
+  page.call = (action, payload) => action === 'getMatch' ? readGate.promise : originalCall(action, payload)
+  const scoring = page.submitScore()
+  await flush()
+  saveGates.push(writeGate)
+  const levelSave = page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'level' } }, detail: { value: '0' } })
+  await flush()
+  readGate.resolve({ match: snapshot, isCreator: true })
+  await scoring
+  assert.equal(page.data.players[0].level, 'H')
+  page.changePlayer({ currentTarget: { dataset: { id: 2, field: 'name' } }, detail: { value: 'Queued name' } })
+  const nextSave = page.savePlayerEdits()
+  writeGate.resolve()
+  await levelSave
+  await nextSave
+  assert.equal(stored.players[0].level, 'H')
+  assert.equal(stored.players[1].name, 'Queued name')
+})
+
+test('historical score conflict reloads the target before close-and-reopen retry without polling', async () => {
+  const { page, stored, requests } = cloudPage('MMMMMMMM', true)
+  await page.saveScore(1, '21', '18')
+  page.openEdit({ currentTarget: { dataset: { id: 1 } } })
+  stored.rounds[0].score1 = 22
+  stored.rounds[0].score2 = 20
+  stored.revision++
+  page.setData({ editScore1: '23' })
+  await page.saveEdit()
+  assert.equal(page.data.editScore1, '23', 'keep the rejected draft until the editor is closed')
+  assert.equal(stored.rounds[0].score1, 22)
+  page.closeEdit()
+  page.openEdit({ currentTarget: { dataset: { id: 1 } } })
+  assert.equal(page.data.editScore1, '22')
+  page.setData({ editScore1: '24' })
+  await page.saveEdit()
+  assert.equal(requests.at(-1).scoreBaseline.score1, 22)
+  assert.equal(stored.rounds[0].score1, 24)
+})
+
+test('a delayed score response cannot switch matches or clear the new match drafts', async () => {
+  const { page } = cloudPage('MMMMMMMM', true)
+  const responseGate = deferred(), originalCall = page.call
+  page.call = async (action, payload) => {
+    const result = await originalCall(action, payload)
+    if (action === 'saveScore') await responseGate.promise
+    return result
+  }
+  const other = structuredClone(page.data.match)
+  other.id = 'other-match'
+  const scoring = page.saveScore(1, '21', '18')
+  await flush()
+  page.applySnapshot(other)
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: 'Other name draft' } })
+  assert.equal(page.data.scoreSaving, false)
+  responseGate.resolve()
+  await scoring
+  assert.equal(page.data.match.id, 'other-match')
+  assert.equal(page.data.players[0].name, 'Other name draft')
+  assert.equal(page._rosterNameDrafts[1].name, 'Other name draft')
+})
+
+test('a delayed successful score response also preserves a pending level change', async () => {
+  const { page, stored, saveGates } = cloudPage('MMMMMMMM', true)
+  const responseGate = deferred(), writeGate = deferred(), originalCall = page.call
+  page.call = async (action, payload) => {
+    const result = await originalCall(action, payload)
+    if (action === 'saveScore') await responseGate.promise
+    return result
+  }
+  const scoring = page.saveScore(1, '21', '18')
+  await flush()
+  await page.refresh()
+  saveGates.push(writeGate)
+  const saving = page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'level' } }, detail: { value: '0' } })
+  await flush()
+  responseGate.resolve()
+  await scoring
+  assert.equal(page.data.players[0].level, 'H')
+  writeGate.resolve()
+  await saving
+  assert.equal(stored.players[0].level, 'H')
+})
+
+test('a score response merges a name-only draft with remotely updated levels', async () => {
+  const { page, stored } = cloudPage('MMMMMMMM', true)
+  const gate = deferred(), originalCall = page.call
+  page.call = async (action, payload) => {
+    if (action === 'saveScore') await gate.promise
+    return originalCall(action, payload)
+  }
+  const scoring = page.saveScore(1, '21', '18')
+  await flush()
+  stored.players[1].level = 'H'
+  stored.revision++
+  page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'name' } }, detail: { value: 'Name draft' } })
+  gate.resolve()
+  await scoring
+  assert.equal(page.data.players[0].name, 'Name draft')
+  assert.equal(page.data.players[1].level, 'H')
+  await page.savePlayerEdits()
+  assert.equal(stored.players[1].level, 'H')
 })

@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const { buildSchedule } = require('../cloudfunctions/match/scheduler.cjs')
-const { analyze, rng, ids } = require('./audit-scheduler.cjs')
+const { analyze, rng, ids, rollingViolations, recoveryViolations } = require('./audit-scheduler.cjs')
 const report = { generatedAt: new Date().toISOString(), cases: 0, joined: 0, withdrawn: 0, failures: [], samples: [] }
 function check(players, previousRounds, roundCount, seed, scenario) {
   report.cases++; report[scenario.kind]++
@@ -29,6 +29,11 @@ function check(players, previousRounds, roundCount, seed, scenario) {
     if (metrics.maxRest > (players.length < 8 ? 2 : 3) || maxBoundaryRest > 3) errors.push('rest')
     if (maxBoundaryRestAfterDouble > 2) errors.push('rest after double')
     if (metrics.unbalancedSplits) errors.push('team strength')
+    if (players.length>=8&&rollingViolations(players,previousRounds.concat(added),previousRounds.length).length) errors.push('rolling workload')
+    // Six/seven-player history could not observe an eight-player recovery
+    // rule. Every double whose second game is newly scheduled must obey it.
+    const priorSize = new Set(previousRounds.slice(-4).flatMap(ids)).size
+    if (players.length>=8&&recoveryViolations(players,previousRounds.concat(added),previousRounds.length,priorSize<8?previousRounds.length:0).length) errors.push('double recovery')
     if (added.some(round => new Set(ids(round)).size !== 4 || ids(round).some(id => !players.some(p => p.id === id)))) errors.push('roster')
     if (errors.length) report.failures.push({ ...scenario, seed, roundCount, errors, metrics })
     if (seed === 1 && [5,20].includes(roundCount)) report.samples.push({ ...scenario, roundCount, metrics, maxBoundaryStreak })
@@ -52,6 +57,6 @@ for (const levels of ['MMMMMMM','HHMMMLL','MMMMMMMM','HHMMMXLL','MMMMMMMMM','HHM
     }
   }
 }
-fs.writeFileSync('docs/verification/scheduler-history-audit.json', JSON.stringify(report, null, 2) + '\n')
+fs.writeFileSync(process.argv[2] || 'docs/verification/scheduler-history-audit.json', JSON.stringify(report, null, 2) + '\n')
 console.log(JSON.stringify({ cases:report.cases, joined:report.joined, withdrawn:report.withdrawn, failures:report.failures.length }))
 if (report.failures.length) process.exitCode = 1

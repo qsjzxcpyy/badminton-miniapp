@@ -3,7 +3,9 @@
 }
 
 function calculateRanking(players = [], rounds = []) {
-  const output = players.map(player => ({ id: player.id, name: player.name, net: 0, wins: 0, games: 0 }))
+  // Keep withdrawn records for historical round names, but rank current participants only.
+  const output = players.filter(player => (player.status || 'active') === 'active')
+    .map(player => ({ id: player.id, name: player.name, net: 0, wins: 0, games: 0 }))
   const byId = Object.fromEntries(output.map(player => [player.id, player]))
   rounds.filter(round => round.status === 'completed' && validateScore(round.score1, round.score2)).forEach(round => {
     const diff = round.score1 - round.score2
@@ -15,6 +17,18 @@ function calculateRanking(players = [], rounds = []) {
   return output.sort((left, right) => right.net - left.net || right.wins - left.wins || left.games - right.games || String(left.name).localeCompare(String(right.name), 'zh'))
 }
 
+// Rounds are stored in play order. Only the earliest unfinished round can play.
+// Return copies so read-only snapshots never modify the stored match.
+function normalizeRoundProgress(rounds = []) {
+  let hasCurrent = false
+  return rounds.map(round => {
+    if (round.status === 'completed') return { ...round }
+    const status = hasCurrent ? 'pending' : 'active'
+    hasCurrent = true
+    return { ...round, status }
+  })
+}
+
 function publicSnapshot(match, isCreator = false) {
   const snapshot = {
     id: match._id || match.id,
@@ -24,7 +38,7 @@ function publicSnapshot(match, isCreator = false) {
     players: (match.players || []).map(player => isCreator
       ? { ...player }
       : { id: player.id, name: player.name, status: player.status || 'active' }),
-    rounds: (match.rounds || []).map(round => ({ ...round })),
+    rounds: normalizeRoundProgress(match.rounds || []),
     ranking: calculateRanking(match.players || [], match.rounds || [])
   }
   if (!isCreator) delete snapshot.inviteCode
@@ -37,14 +51,15 @@ function requireCreator(match, openId) {
 
 function applyScore(match, roundId, score1, score2) {
   if (!validateScore(score1, score2)) throw new Error('比分必须是非负整数')
-  const round = (match.rounds || []).find(item => item.id === roundId)
+  const rounds = normalizeRoundProgress(match.rounds || [])
+  const round = rounds.find(item => item.id === roundId)
   if (!round) throw new Error('未找到该小局')
+  if (round.status === 'pending') throw new Error('数据已被其他人更新，请刷新后重试')
   round.score1 = score1
   round.score2 = score2
   round.status = 'completed'
-  const next = (match.rounds || []).find(item => item.status === 'pending')
-  if (next) next.status = 'active'
+  match.rounds = normalizeRoundProgress(rounds)
   return match
 }
 
-module.exports = { validateScore, calculateRanking, publicSnapshot, requireCreator, applyScore }
+module.exports = { validateScore, calculateRanking, publicSnapshot, requireCreator, applyScore, normalizeRoundProgress }

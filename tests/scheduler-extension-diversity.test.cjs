@@ -30,7 +30,13 @@ for (const { levels, history } of fixtures) {
       groupPlans.add(added.map(r=>pairKey(ids(r))).join(';'))
     }
     assert.ok(plans.size>=6, 'real team plans: '+plans.size)
-    assert.ok(groupPlans.size>=3, 'group plans: '+groupPlans.size)
+    // This fixed nine-player prefix has exactly two feasible strict attendance
+    // suffixes under the two-rest recovery rule (exhaustively enumerated in
+    // docs/verification/2026-11-05-recovery-fairness/nine-fixture-attendance.json).
+    // Exercise both; team
+    // variations must still meet the independent six-plan requirement above.
+    if (levels === 'HHMMMXLLL') assert.deepEqual([...groupPlans].sort(), require('./fixtures/nine-recovery-suffixes.json').map(plan => plan.map(pairKey).join(';')).sort())
+    else assert.ok(groupPlans.size>=3, 'group plans: '+groupPlans.size)
     assert.deepEqual(buildSchedule({ players,roundCount:5,previousRounds,random:rng(8) }),buildSchedule({ players,roundCount:5,previousRounds,random:rng(8) }))
   })
 }

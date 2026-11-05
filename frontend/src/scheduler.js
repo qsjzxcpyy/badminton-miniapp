@@ -24,17 +24,21 @@ export function isLegalGroup(ids, players) {
 
 // Compute achievable participation under the same rest/streak rules as search.
 // A late joiner's historical deficit cannot be recovered in a short extension.
-function participationBounds(rounds, streak, rest, lastRun, limit, restLimit, memo) {
+function participationBounds(rounds, streak, rest, lastRun, limit, restLimit, memo, recent = 0, recentLength = 0, rolling = false, recovery = 0) {
   if (!rounds) return [0, 0]
-  const key = [rounds, streak, rest, lastRun].join(',')
+  const key = [rounds, streak, rest, lastRun, recent, recentLength, recovery].join(',')
   if (memo.has(key)) return memo.get(key)
   let minimum = Infinity, maximum = -Infinity
   for (const playing of [false, true]) {
+    if (rolling && recentLength === 4 && bitCount[recent] + Number(playing) > 3) continue
+    if (playing && recovery > 0) continue
     const nextStreak = playing ? streak + 1 : 0
     const nextRest = playing ? 0 : rest + 1
     const nextRun = playing ? lastRun : streak || lastRun
     if (nextStreak > limit || nextRest > restLimit || (nextRest >= 3 && nextRun >= 2)) continue
-    const [low, high] = participationBounds(rounds - 1, nextStreak, nextRest, nextRun, limit, restLimit, memo)
+    const [low, high] = participationBounds(rounds - 1, nextStreak, nextRest, nextRun, limit, restLimit, memo,
+      rolling ? ((recent << 1) | Number(playing)) & 15 : 0, rolling ? Math.min(4, recentLength + 1) : 0, rolling,
+      rolling ? playing ? Number(nextStreak >= 2) * 2 : Math.max(0, recovery - 1) : 0)
     minimum = Math.min(minimum, Number(playing) + low)
     maximum = Math.max(maximum, Number(playing) + high)
   }
@@ -42,6 +46,8 @@ function participationBounds(rounds, streak, rest, lastRun, limit, restLimit, me
   memo.set(key, result)
   return result
 }
+
+const bitCount = Array.from({ length: 16 }, (_, mask) => mask.toString(2).replace(/0/g, '').length)
 
 function quotaBounds(counts, rounds, participation) {
   const total = counts.reduce((sum, count) => sum + count, 0) + rounds * 4
@@ -75,6 +81,12 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   const indices = players.map((_, i) => i)
   const limit = n >= 6 ? 2 : n === 5 ? 4 : Infinity
   const restLimit = n >= 8 ? 3 : 2
+  // With eight or more players, four appearances in any five rounds are
+  // avoidable. Apply the same hard rule to fresh plans and retained history.
+  // Six players necessarily exceed this load; keep their existing rules.
+  const rolling = n >= 8
+  const initialRecent = previousRounds.slice(-4).map(r => new Set([r.p1,r.p2,r.p3,r.p4].map(id => indexFor.get(id))))
+  const recentMasks = indices.map(i => initialRecent.reduce((mask, set) => (mask << 1) | Number(set.has(i)), 0))
   const matrixSize = n * n
   const pairIndex = (a, b) => Math.min(a, b) * n + Math.max(a, b)
   const groups = combinations(indices, 4).map((ids, index) => {
@@ -90,10 +102,17 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   const initial = {
     counts: Array(n).fill(0), streaks: Array(n).fill(0), rests: Array(n).fill(0), lastRuns: Array(n).fill(0), doubles: Array(n).fill(0),
     partners: Array(matrixSize).fill(0), opponents: Array(matrixSize).fill(0), coPlayers: Array(matrixSize).fill(0),
-    quartets: Array(groups.length).fill(0), fixtures: new Map(), previous: new Set(), rounds: []
+    quartets: Array(groups.length).fill(0), personalGroups: indices.map(() => []), highGames: Array(n).fill(0), fixtures: new Map(), previous: new Set(), rounds: []
   }
   const fixtureKey = split => [split.slice(0,2).sort((a,b) => a-b).join(','), split.slice(2).sort((a,b) => a-b).join(',')].sort().join('|')
   function record(state, split, group, delta) {
+    const personalKey = split.filter(i => i !== undefined).slice().sort((a,b) => a-b).join(',')
+    const hasHigh = split.some(j => j !== undefined && players[j].level === 'H')
+    for (const i of split) if (i !== undefined) {
+      if (delta > 0) state.personalGroups[i].push(personalKey)
+      else state.personalGroups[i].pop()
+      if (hasHigh) state.highGames[i] += delta
+    }
     if (group) { state.quartets[group.index] += delta; for (const pair of group.pairs) state.coPlayers[pair] += delta }
     for (const [a,b] of [[split[0],split[1]], [split[2],split[3]]]) {
       if (a !== undefined && b !== undefined) state.partners[pairIndex(a,b)] += delta
@@ -118,9 +137,17 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   // Players absent from every historical round have just joined; their waiting
   // clock starts now, while their zero game count still receives catch-up priority.
   for (const i of indices) if (!initial.counts[i]) initial.rests[i] = 0
+  // When a seventh-player match gains an eighth player, its last doubles
+  // were governed by the small-roster rules. Start the new recovery rule
+  // with newly scheduled doubles; do not retroactively make that boundary
+  // impossible. Counts, streaks and waiting clocks still include all history.
+  const oldRosterSize = new Set(previousRounds.slice(-4).flatMap(r => [r.p1,r.p2,r.p3,r.p4])).size
+  const smallRosterBoundary = previousRounds.length >= 4 && oldRosterSize < 8
+  initial.recoveries = indices.map(i => rolling && !smallRosterBoundary
+    ? initial.streaks[i] >= 2 ? 2 : initial.rests[i] === 1 && initial.lastRuns[i] >= 2 ? 1 : 0 : 0)
   const participationMemo = new Map()
   const participation = indices.map(i => participationBounds(roundCount, initial.streaks[i], initial.rests[i],
-    initial.lastRuns[i], limit, restLimit, participationMemo))
+    initial.lastRuns[i], limit, restLimit, participationMemo, rolling ? recentMasks[i] : 0, rolling ? initialRecent.length : 0, rolling, initial.recoveries[i]))
   const quotas = quotaBounds(initial.counts, roundCount, participation)
   if (!quotas) throw new Error('当前历史赛程无法同时满足局数与休息约束，请增加场次或重新生成未打赛程')
   const { lower, upper } = quotas
@@ -164,70 +191,179 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     return { split: chosen, cost: best }
   }
 
-  function attempt(pool, bounds, nodeLimit, prioritizeRest, balanceDoubles = false, fallbackBudget = Infinity) {
+  const extensionMemo = new Map()
+  // Bounded estimate of continuation flexibility, not a count of proven
+  // solutions: an exhausted branch contributes one uncertain possibility.
+  function extensionScore(state, recent) {
+    const cyclic = n === 8 && recent.length === 4
+    const horizon = cyclic ? 10 : 5
+    const total = initialTotal + (roundCount + horizon) * 4
+    const floor = Math.floor(total / n), ceiling = Math.ceil(total / n)
+    const masks = indices.map(i => recent.reduce((mask, set) => (mask << 1) | Number(set.has(i)), 0))
+    const goalKey = cyclic ? [state.counts.map(c => c - floor), masks].join(';') : ''
+    let nodes = 0
+    function visit(counts, streaks, rests, lastRuns, recoveries, masks, previous, remaining) {
+      if (!remaining) return Number(cyclic
+        ? counts.every((count, i) => count === state.counts[i] + 5 && masks[i] === recentMasksAtStart[i])
+        : counts.every(count => count >= floor && count <= ceiling))
+      // A bounded lookahead is only a rejection screen: on exhaustion keep
+      // the candidate, rather than mistaking an incomplete search for proof.
+      if (++nodes > 500) return 1
+      const key = [goalKey, remaining, counts.map(c => c - floor), streaks, rests, lastRuns, recoveries, masks].join(';')
+      if (extensionMemo.has(key)) return extensionMemo.get(key)
+      if (cyclic && remaining === 5) {
+        const midpoint = initialTotal + (roundCount + 5) * 4
+        if (counts.some(c => c < Math.floor(midpoint / n) || c > Math.ceil(midpoint / n))) { extensionMemo.set(key, 0); return 0 }
+      }
+      let minimum = 0, maximum = 0
+      for (const i of indices) {
+        const [low, high] = participationBounds(remaining, streaks[i], rests[i], lastRuns[i], limit, restLimit, participationMemo, masks[i], 4, rolling, recoveries[i])
+        const targetLow = cyclic ? state.counts[i] + 5 : floor, targetHigh = cyclic ? targetLow : ceiling
+        const nextLow = Math.max(targetLow, counts[i] + low), nextHigh = Math.min(targetHigh, counts[i] + high)
+        if (nextLow > nextHigh) { extensionMemo.set(key, 0); return 0 }
+        minimum += nextLow; maximum += nextHigh
+      }
+      if (minimum > total || maximum < total) { extensionMemo.set(key, 0); return 0 }
+      let choices = 0
+      for (const group of groups) {
+        if (group.ids.filter(i => previous.has(i)).length > 2) continue
+        const nextCounts = [], nextStreaks = [], nextRests = [], nextRuns = [], nextRecoveries = [], nextMasks = []
+        let valid = true
+        for (const i of indices) {
+          const playing = group.set.has(i), run = streaks[i] || lastRuns[i]
+          const count = counts[i] + Number(playing), streak = playing ? streaks[i] + 1 : 0, rest = playing ? 0 : rests[i] + 1
+          if (count > (cyclic ? state.counts[i] + 5 : ceiling) || streak > limit || rest > restLimit || (rest >= 3 && run >= 2)
+            || (playing && recoveries[i] > 0) || bitCount[masks[i]] + Number(playing) > 3) { valid = false; break }
+          nextCounts.push(count); nextStreaks.push(streak); nextRests.push(rest)
+          nextRuns.push(playing ? lastRuns[i] : run); nextMasks.push(((masks[i] << 1) | Number(playing)) & 15)
+          nextRecoveries.push(playing ? Number(streak >= 2) * 2 : Math.max(0, recoveries[i] - 1))
+        }
+        if (valid) choices += visit(nextCounts, nextStreaks, nextRests, nextRuns, nextRecoveries, nextMasks, group.set, remaining - 1)
+        if (choices >= 8) { extensionMemo.set(key, 8); return 8 }
+      }
+      extensionMemo.set(key, choices)
+      return choices
+    }
+    const recentMasksAtStart = masks
+    return visit(state.counts, state.streaks, state.rests, state.lastRuns, state.recoveries, masks, state.previous, horizon)
+  }
+
+  function attempt(pool, bounds, nodeLimit, prioritizeRest, balanceDoubles = false, fallbackBudget = Infinity, doubleCaps = null, diversify = false, rotation = null) {
+    // A player excluded from every strict quartet must spend one fallback
+    // round per required appearance. Reject impossible budgets before DFS.
+    if (fallbackBudget < Infinity && indices.some(i => lower[i] - initial.counts[i] > fallbackBudget
+      && !pool.some(group => group.legal && group.set.has(i)))) return false
+    const recent = [...initialRecent]
     const state = {
       ...initial,
       counts: [...initial.counts], streaks: [...initial.streaks], rests: [...initial.rests], lastRuns: [...initial.lastRuns], doubles: [...initial.doubles],
+      recoveries: [...initial.recoveries],
       partners: [...initial.partners], opponents: [...initial.opponents], coPlayers: [...initial.coPlayers],
+      personalGroups: initial.personalGroups.map(history => [...history]),
+      highGames: [...initial.highGames],
       quartets: [...initial.quartets], fixtures: new Map(initial.fixtures), rounds: [], fallbackCount: 0
     }
     let nodes = 0
     function visit(step) {
-      if (step === roundCount) return state.counts.every((count,i) => count >= lower[i] && count <= upper[i])
+      if (step === roundCount) {
+        if (!state.counts.every((count,i) => count >= lower[i] && count <= upper[i])) return false
+        if (rotation) {
+          const loads = rotation.members.map(i => state.highGames[i])
+          const mean = loads.reduce((sum,c) => sum+c,0) / loads.length
+          if (loads.reduce((sum,c) => sum+(c-mean)**2,0) / loads.length > rotation.variance) return false
+          const doubles = rotation.members.map(i => state.doubles[i])
+          if (Math.max(...doubles) - Math.min(...doubles) > rotation.doubleSpread) return false
+          let missing = 0
+          for (const a of indices) if (players[a].level === 'H') for (const b of rotation.members) if (!state.partners[pairIndex(a,b)]) missing++
+          if (missing > rotation.missingHM) return false
+        }
+        if (rolling && Math.max(...state.counts) - Math.min(...state.counts) <= 1) {
+          // Do not finish a balanced plan in a cooldown that makes the next
+          // ordinary five-round extension necessarily unbalanced.
+          state.extensionScore = extensionScore(state, recent)
+          if (!state.extensionScore) return false
+        }
+        return state
+      }
       if (++nodes > nodeLimit) return false
       const remaining = roundCount - step - 1
       const scored = []
       for (const group of pool) {
+        if (rotation && step === 0 && rotation.opening !== undefined && group.index !== rotation.opening) continue
         if (state.fallbackCount + Number(!group.legal) > fallbackBudget) continue
-        let overlap = 0, valid = true, pace = 0, restCost = 0, doubleCost = 0, capacity = 0, demand = 0
+        if (rotation && group.ids.some(i => state.personalGroups[i].length >= 2 && state.personalGroups[i].at(-1) === group.ids.join(',') && state.personalGroups[i].at(-2) === group.ids.join(','))) continue
+        let overlap = 0, valid = true, pace = 0, restCost = 0, doubleCost = 0, fatigueCost = 0, capacity = 0, demand = 0
         for (const i of indices) {
           const playing = group.set.has(i)
+          if (rolling && recent.length === 4 && recent.filter(set => set.has(i)).length + Number(playing) > 3) { valid = false; break }
+          if (playing && state.recoveries[i] > 0) { valid = false; break }
           const count = state.counts[i] + Number(playing)
           const streak = playing ? state.streaks[i] + 1 : 0
           const rest = playing ? 0 : state.rests[i] + 1
           if (playing && state.previous.has(i)) overlap++
-          const maxFuture = limit === Infinity ? remaining : remaining - Math.floor((remaining + streak) / (limit + 1))
           const lastRun = state.streaks[i] || state.lastRuns[i]
+          const nextRun = playing ? state.lastRuns[i] : lastRun
+          const nextRecovery = rolling ? playing ? Number(streak >= 2) * 2 : Math.max(0, state.recoveries[i] - 1) : 0
+          const nextMask = rolling ? ((recent.reduce((mask, set) => (mask << 1) | Number(set.has(i)), 0) << 1) | Number(playing)) & 15 : 0
+          const [minFuture, maxFuture] = rolling ? participationBounds(remaining, streak, rest, nextRun, limit, restLimit, participationMemo, nextMask, Math.min(4, recent.length + 1), rolling, nextRecovery)
+            : [0, limit === Infinity ? remaining : remaining - Math.floor((remaining + streak) / (limit + 1))]
           const doubles = state.doubles[i] + Number(playing && state.streaks[i] > 0)
+          if (doubleCaps && doubles > doubleCaps[i]) { valid = false; break }
           // Seven players require at least one overlap per transition. Search
           // for a narrow shared double quota before accepting a looser solution.
           const doubleFloor = Math.floor((roundCount - 1) / n)
           const doubleCeiling = Math.ceil((roundCount - 1) / n) + 1
           if (balanceDoubles && (doubles > doubleCeiling || doubles + Math.ceil(remaining / 2) < doubleFloor)) { valid = false; break }
-          if (count > upper[i] || streak > limit || rest > restLimit || (rest >= 3 && lastRun >= 2) || count + maxFuture < lower[i]) { valid = false; break }
+          if (count > upper[i] || streak > limit || rest > restLimit || (rest >= 3 && lastRun >= 2) || count + maxFuture < lower[i] || count + minFuture > upper[i]) { valid = false; break }
           capacity += Math.min(upper[i] - count, maxFuture)
           demand += Math.max(0, lower[i] - count)
           pace += (count - (initialTotal + (step + 1) * 4) / n) ** 2
           restCost += rest * rest
           if (playing && state.streaks[i]) doubleCost += state.doubles[i] * 2 + 1
+          if (continuation && playing && recent.length === 4 && recent.filter(set => set.has(i)).length >= 3) fatigueCost++
         }
         if (!valid || capacity < remaining * 4 || demand > remaining * 4) continue
         if (n >= 6 && overlap > 2) continue
+        if (rotation && (overlap > rotation.overlap || state.doubles.reduce((sum,c) => sum+c,0) + overlap > rotation.doubles)) continue
         if (n >= 8 && step === 1 && !previousRounds.length && overlap !== 0) continue
         if (bounds.some(({subset,max}) => subset.reduce((sum,i) => sum + Math.max(0, lower[i] - state.counts[i] - Number(group.set.has(i))), 0) > max * remaining)) continue
         const team = teamChoice(group, state)
-        const cost = pace * 5 + restCost * 2 + doubleCost * 1.5 + overlap * 2
+        // Count a player's own appearances, ignoring rests and team sides.
+        // Whole-event coverage alone permits the same quartet at 1, 3, 5.
+        const personalKey = group.ids.join(',')
+        const personalRepeat = diversify ? group.ids.reduce((sum, i) => {
+          const history = state.personalGroups[i]
+          return sum + (history[history.length - 1] === personalKey ? history[history.length - 2] === personalKey ? 80 : 8 : 0)
+        }, 0) : 0
+        const exposureCost = rotation && group.ids.some(i => players[i].level === 'H')
+          ? rotation.members.filter(i => group.set.has(i)).reduce((sum, i) => sum + state.highGames[i] * 4, 0) : 0
+        const cost = pace * 5 + restCost * 2 + doubleCost * 1.5 + overlap * 2 + fatigueCost * 6
           + state.quartets[group.index] * 12 + group.pairs.reduce((sum,pair) => sum + state.coPlayers[pair], 0) * 0.25
-          + team.cost + (group.legal ? 0 : 12) + group.gap * 3 + random() * groupJitter
+          + team.cost + personalRepeat + exposureCost + (group.legal ? 0 : 12) + group.gap * 3 + random() * (diversify ? Math.max(24, groupJitter) : groupJitter)
         scored.push({ group, split: team.split, cost, restCost })
       }
       scored.sort((a,b) => (prioritizeRest ? a.restCost - b.restCost : 0) || a.cost - b.cost)
       for (const { group, split } of scored) {
-        const streaks = [...state.streaks], rests = [...state.rests], lastRuns = [...state.lastRuns], previous = state.previous
+        const streaks = [...state.streaks], rests = [...state.rests], lastRuns = [...state.lastRuns], recoveries = [...state.recoveries], previous = state.previous
         for (const i of indices) {
           if (group.set.has(i)) { state.counts[i]++; if (state.streaks[i]) state.doubles[i]++; state.streaks[i]++; state.rests[i] = 0 }
           else { if (state.streaks[i]) state.lastRuns[i] = state.streaks[i]; state.streaks[i] = 0; state.rests[i]++ }
+          state.recoveries[i] = rolling ? group.set.has(i) ? Number(state.streaks[i] >= 2) * 2 : Math.max(0, recoveries[i] - 1) : 0
         }
         record(state, split, group, 1)
         state.fallbackCount += Number(!group.legal)
         state.previous = group.set
         state.rounds.push(split)
+        const oldest = recent.length === 4 ? recent.shift() : null
+        recent.push(group.set)
         if (visit(step + 1)) return state
+        recent.pop()
+        if (oldest) recent.unshift(oldest)
         state.rounds.pop()
         record(state, split, group, -1)
         state.fallbackCount -= Number(!group.legal)
         for (const i of group.ids) { state.counts[i]--; if (streaks[i]) state.doubles[i]-- }
-        state.streaks = streaks; state.rests = rests; state.lastRuns = lastRuns; state.previous = previous
+        state.streaks = streaks; state.rests = rests; state.lastRuns = lastRuns; state.recoveries = recoveries; state.previous = previous
         if (nodes > nodeLimit) break
       }
       return false
@@ -237,10 +373,11 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
 
   function quality(state) {
     const all = previousRounds.map(r => [r.p1,r.p2,r.p3,r.p4].map(id => indexFor.get(id))).concat(state.rounds)
-    let maxRest = 0, maxStreak = 0, fallback = 0, imbalance = 0
+    let maxRest = 0, maxStreak = 0, fallback = 0, imbalance = 0, fatigue = 0
     const rests = Array(n).fill(0), streaks = Array(n).fill(0)
-    for (const split of all) {
+    for (const [step, split] of all.entries()) {
       for (const i of indices) { const playing = split.includes(i); rests[i] = playing ? 0 : rests[i] + 1; streaks[i] = playing ? streaks[i] + 1 : 0; maxRest = Math.max(maxRest, rests[i]); maxStreak = Math.max(maxStreak, streaks[i]) }
+      if (continuation && step >= 4) for (const i of indices) if (all.slice(step - 4, step + 1).filter(s => s.includes(i)).length >= 4) fatigue++
     }
     for (const split of state.rounds) {
       if (!isLegalGroup(split.map(i => players[i].id), players)) fallback++
@@ -254,12 +391,25 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
       }
     }
     const repeatedFixtures = [...state.fixtures.values()].reduce((sum,count) => sum + count * Math.max(0,count - 1), 0)
+    let personalRepeats = 0
+    for (const i of indices) {
+      const history = state.personalGroups[i]
+      for (let j = Math.max(2, initial.personalGroups[i].length); j < history.length; j++) {
+        if (history[j] === history[j - 1] && history[j] === history[j - 2]) personalRepeats++
+      }
+    }
     // Within the hard rest/streak limits, coverage must precede minimizing
     // doubles. Otherwise the search simply chooses two alternating quartets.
     return [fallback, missingHM, Math.max(...state.quartets), repeatedFixtures,
       Math.max(...state.doubles) - Math.min(...state.doubles), maxRest, missingPartners,
-      state.doubles.reduce((s,c) => s + c,0), imbalance, state.partners.reduce((s,c) => s + c*c,0)]
+      state.doubles.reduce((s,c) => s + c,0), imbalance, state.partners.reduce((s,c) => s + c*c,0), fatigue, -(state.extensionScore || 0), personalRepeats]
   }
+
+  // Continuation flexibility is a bounded estimate. It must not outweigh
+  // clearly worse double distribution or repeated groups/fixtures.
+  const compareQuality = (a, b) => rolling ? compare(
+    [a[0], a[1], Math.max(0, a[4] - 2), a[0] === 0 ? a[12] : 0, ...a.slice(2,5), a[11], ...a.slice(5,11)],
+    [b[0], b[1], Math.max(0, b[4] - 2), b[0] === 0 ? b[12] : 0, ...b.slice(2,5), b[11], ...b.slice(5,11)]) : compare(a.slice(0,12), b.slice(0,12))
 
   let best, bestCost
   const continuations = []
@@ -279,12 +429,24 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     for (const fallbackBudget of budgets) {
       const modes = n === 7 && !continuation ? [true, false] : [false]
       for (const balanceDoubles of modes) {
-        for (let i = 0; i < 8; i++) {
-          const state = attempt(pool, bounds, 2500, !balanceDoubles && i >= (continuation ? 6 : 4), balanceDoubles, fallbackBudget)
-          if (!state) continue
-          const cost = quality(state)
-          if (continuation) continuations.push({ state, quality: cost })
-          if (!best || compare(cost,bestCost) < 0) { best = state; bestCost = cost }
+        const caps = rolling && pool === preferred ? n === 8 ? [1, 2, 3, Infinity] : [1, 2, Infinity] : [Infinity]
+        for (const extra of caps) {
+          const doubleCaps = extra < Infinity ? initial.doubles.map(count => Math.max(count, Math.min(...initial.doubles) + extra)) : null
+          let rotated = false
+          for (let i = 0; i < 8; i++) {
+            // Repeating full strict searches under several cap tiers can
+            // consume a three-second cloud invocation on rare nine-player
+            // distributions. Keep every tier bounded; fallback retains the
+            // full search and all hard participation/recovery constraints.
+            const nodeBudget = extra === 1 ? 300 : n >= 9 && pool === preferred ? 800 : 2500
+            const state = attempt(pool, bounds, nodeBudget, !balanceDoubles && i >= (continuation ? 6 : 4), balanceDoubles, fallbackBudget, doubleCaps)
+            if (!state) continue
+            rotated ||= continuation || state.quartets.filter(count => count > 0).length >= Math.min(6, roundCount, pool.length)
+            const cost = quality(state)
+            if (continuation) continuations.push({ state, quality: cost })
+            if (!best || compareQuality(cost,bestCost) < 0) { best = state; bestCost = cost }
+          }
+          if (best && rotated && bestCost[1] === 0) break
         }
         if (best) break
       }
@@ -293,23 +455,132 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     if (best) break
   }
   if (!best) throw new Error('当前历史赛程无法同时满足局数与休息约束，请增加场次或重新生成未打赛程')
+  // Refine a complete strict plan, preserving its workload ceiling. A failed
+  // diversity search keeps the valid incumbent instead of relaxing recovery
+  // or introducing mixed-strength rounds just to change a quartet sooner.
+  if (rolling && bestCost[0] === 0 && bestCost[12] > 0) {
+    const workloadLimit = Math.max(...best.doubles)
+    const spreadLimit = bestCost[4]
+    const doubleCaps = initial.doubles.map(count => Math.max(count, workloadLimit))
+    const bounds = capacityBounds(preferred)
+    for (let i = 0; i < 8; i++) {
+      const state = attempt(preferred, bounds, n === 8 ? 2500 : 800, false, false, 0, doubleCaps, true)
+      if (!state) continue
+      const cost = quality(state)
+      if (cost[1] > bestCost[1] || cost[4] > spreadLimit || cost[2] > bestCost[2] + 1) continue
+      if (continuation) continuations.push({ state, quality: cost })
+      if (compareQuality(cost, bestCost) < 0) { best = state; bestCost = cost }
+    }
+  }
+  // Keep strict-level schedules unchanged. In fallback schedules, balancing
+  // only a chosen quartet can still produce H+L vs H+M. Try closer-strength
+  // quartets, keeping fallback use close and rotation constraints unchanged.
+  const gapForSplit = split => groups[groupForKey.get([...split].sort((a,b) => a-b).join(','))].gap
+  const maximumGap = state => Math.max(...state.rounds.map(gapForSplit))
+  if (bestCost[0] > 0) {
+    const worstGap = maximumGap(best)
+    // A closer strength tier may require more concentrated doubles. Keep
+    // the incumbent workload ceiling rather than trading recovery fairness
+    // for a smaller level gap. Historical doubles are never retracted.
+    const workloadLimit = rolling ? Math.max(2, ...best.doubles) : Infinity
+    const spreadLimit = rolling ? Math.max(2, bestCost[4]) : Infinity
+    const refinementCaps = rolling ? initial.doubles.map(count => Math.max(count, workloadLimit)) : null
+    const closerGaps = [...new Set(groups.map(group => group.gap))].filter(gap => gap < worstGap).sort((a,b) => a-b)
+    for (const gap of closerGaps) {
+      const pool = groups.filter(group => group.gap <= gap)
+      const bounds = capacityBounds(pool)
+      if (!bounds) continue
+      const candidates = []
+      for (const budget of [...new Set([Math.max(1, bestCost[0] - 1), bestCost[0], Math.min(roundCount, bestCost[0] + 1)])]) {
+        for (let i = 0; i < 8; i++) {
+          const state = attempt(pool, bounds, rolling ? n === 8 ? 1000 : 300 : 2500, false, n === 7 && !continuation, budget, refinementCaps)
+          if (state) {
+            const cost = quality(state)
+            if (cost[4] <= spreadLimit) candidates.push({ state, quality: cost })
+          }
+        }
+        if (candidates.length) break
+      }
+      if (!candidates.length) continue
+      candidates.sort((a,b) => compareQuality(a.quality, b.quality))
+      best = candidates[0].state
+      bestCost = candidates[0].quality
+      // Continuation sampling must remain inside the improved strength tier.
+      continuations.splice(0, continuations.length, ...candidates)
+      break
+    }
+  }
   if (continuation) {
     // Keep the best fallback/H-M coverage tier, then sample complete plans
     // in a bounded quality band. Always taking the lexicographic minimum
     // otherwise collapses the diverse search back to one continuation.
     const score = q => q[2] * 12 + q[3] * 2 + q[4] * 2 + q[5] * 2
-      + q[6] * 4 + q[7] + q[8] * 3 + q[9] * 0.5
-    const candidates = continuations.filter(({ quality: q }) => q[0] === bestCost[0]
-      && q[1] === bestCost[1] && q[2] <= bestCost[2] + 1)
+      + q[6] * 4 + q[7] + q[8] * 3 + q[9] * 0.5 + q[10] * 6 + q[11] * 4
+    const strengthLimit = bestCost[0] > 0 ? maximumGap(best) : Infinity
+    const candidates = continuations.filter(({ state, quality: q }) => q[0] === bestCost[0]
+      && q[1] === bestCost[1] && q[2] <= bestCost[2] + 1 && (!rolling || bestCost[0] > 0 || q[12] === bestCost[12]) && maximumGap(state) <= strengthLimit)
     const minimum = Math.min(...candidates.map(({ quality: q }) => score(q)))
+    // A little workload tolerance keeps real group rotation. Randomness must
+    // not add both an extra double disparity and a longer wait when a similar
+    // plan avoids them; nor may it add two levels of double disparity.
+    const band = candidates.filter(({ quality: q }) => score(q) <= minimum + 12)
+    const doubleLimit = Math.min(...band.map(({ quality: q }) => q[4])) + 1
+    const restCeiling = Math.min(...band.filter(({ quality: q }) => q[4] <= doubleLimit).map(({ quality: q }) => q[5]))
     const seen = new Set()
-    const comparable = candidates.filter(({ state, quality: q }) => {
+    const comparable = band.filter(({ state, quality: q }) => {
       const key = state.rounds.map(fixtureKey).join(';')
-      if (score(q) > minimum + 12 || seen.has(key)) return false
+      if (q[4] > doubleLimit || (q[4] === doubleLimit && q[5] > restCeiling) || seen.has(key)) return false
       seen.add(key)
       return true
     })
     best = comparable[Math.min(comparable.length - 1, Math.floor(random() * comparable.length))].state
+  }
+  // Coverage alone does not share the *number* of high-level appearances.
+  // Explore another complete strict plan, retaining participation/recovery,
+  // a fixed total double budget and minimum-gap team splits. Fresh rotations
+  // also explore lower-tier openings, which avoid an entrenched high anchor.
+  const middlePlayers = indices.filter(i => players[i].level === 'M')
+  // This tier bottleneck is validated for two highs, four middles and two
+  // lows. Other roster shapes retain their bounded search unchanged.
+  if (n === 8 && middlePlayers.length === 4 && players.filter(p => p.level === 'H').length === 2 && players.filter(p => p.level === 'L').length === 2) {
+    // Sampling may have selected a different state from the search incumbent.
+    bestCost = quality(best)
+    const exposureVariance = state => {
+      const loads = middlePlayers.map(i => state.highGames[i]), mean = loads.reduce((sum,c) => sum+c,0) / loads.length
+      return loads.reduce((sum,c) => sum+(c-mean)**2,0) / loads.length
+    }
+    const simultaneous = state => state.rounds.reduce((sum, split, j) => {
+      const previous = j ? state.rounds[j - 1] : previousRounds.length ? [previousRounds.at(-1).p1,previousRounds.at(-1).p2,previousRounds.at(-1).p3,previousRounds.at(-1).p4].map(id=>indexFor.get(id)) : []
+      return sum + Number(split.filter(i => previous.includes(i)).length > 1)
+    },0)
+    if (exposureVariance(best) > 1.5 || simultaneous(best)) {
+      const rotation = { members: middlePlayers, variance: Math.min(1.5, exposureVariance(best)), overlap: 1,
+        doubles: best.doubles.reduce((sum,c) => sum+c,0), missingHM: bestCost[1],
+        doubleSpread: Math.max(1, Math.max(...middlePlayers.map(i=>initial.doubles[i]))-Math.min(...middlePlayers.map(i=>initial.doubles[i]))) }
+      // Share a fixed total burden, instead of preserving a low individual
+      // ceiling that was achieved by moving doubles onto other level tiers.
+      const sharedCap = continuation ? Math.max(...best.doubles)
+        : Math.min(Math.max(...best.doubles)+1, Math.max(Math.max(...best.doubles), Math.ceil(rotation.doubles / middlePlayers.length)))
+      const doubleCaps = initial.doubles.map(count => Math.max(count, sharedCap))
+      const pool = preferred.filter(g => g.gap <= maximumGap(best))
+      const bounds = capacityBounds(pool)
+      const openings = continuation ? [] : pool.filter(g => g.ids.every(i => players[i].level !== 'H'))
+      const lightest = openings.length ? Math.min(...openings.map(g => g.ids.reduce((sum,i) => sum+LEVEL_WEIGHT[players[i].level],0))) : 0
+      const starts = openings.filter(g => g.ids.reduce((sum,i) => sum+LEVEL_WEIGHT[players[i].level],0) === lightest)
+      if (bounds) {
+        for (let i = 0; i < 8; i++) {
+          if (starts.length) rotation.opening = starts[(i + Math.floor(random() * starts.length)) % starts.length].index
+          const state = attempt(pool, bounds, 4000, false, false, 0, doubleCaps, true, rotation)
+          if (!state) continue
+          const cost = quality(state)
+          if (cost[12] > bestCost[12] || cost[1] > bestCost[1] || cost[8] > bestCost[8]) continue
+          if (exposureVariance(state) < exposureVariance(best) || exposureVariance(state) === exposureVariance(best) && simultaneous(state) < simultaneous(best)) {
+            best = state; bestCost = cost
+            break
+          }
+        }
+      }
+    }
   }
   return best.rounds.map(split => ({ p1: players[split[0]].id, p2: players[split[1]].id, p3: players[split[2]].id, p4: players[split[3]].id }))
 }

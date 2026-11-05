@@ -1,10 +1,11 @@
 const fs = require('node:fs')
 const { performance } = require('node:perf_hooks')
 const { buildSchedule } = require('../cloudfunctions/match/scheduler.cjs')
-const { analyze, rng, ids } = require('./audit-scheduler.cjs')
+const { analyze, rng, ids, rollingViolations, recoveryViolations } = require('./audit-scheduler.cjs')
 const fixtures = require('../tests/fixtures/extension-history.cjs')
-const report = { generatedAt:new Date().toISOString(), seedCount:Number(process.argv[2])||2, distributions:0,cases:0,failures:[],diversity:[],bySize:{},maxTimeMs:0 }
-for(let n=6;n<=9;n++) {
+const minimumSize = Math.max(6, Number(process.argv[4]) || 6)
+const report = { generatedAt:new Date().toISOString(), seedCount:Number(process.argv[2])||2,minimumSize,distributions:0,cases:0,failures:[],diversity:[],bySize:{},maxTimeMs:0 }
+for(let n=minimumSize;n<=9;n++) {
   let cases=0
   for(let h=0;h<=n;h++) for(let m=0;m<=n-h;m++) for(let x=0;x<=n-h-m;x++) {
     const levels='H'.repeat(h)+'M'.repeat(m)+'X'.repeat(x)+'L'.repeat(n-h-m-x)
@@ -29,6 +30,8 @@ for(let n=6;n<=9;n++) {
           if(metrics.maxRest>(n<8?2:3)) errors.push('rest')
           if(metrics.maxRestAfterDouble>2) errors.push('rest after double')
           if(metrics.unbalancedSplits) errors.push('team balance')
+          if(n>=8&&rollingViolations(players,full,history.length).length) errors.push('rolling workload')
+          if(n>=8&&recoveryViolations(players,full,history.length).length) errors.push('double recovery')
           if(added.some((r,i)=>ids(r).filter(id=>ids(i?added[i-1]:history.at(-1)).includes(id)).length>2)) errors.push('overlap')
           if(elapsed>2000) errors.push('cloud execution budget')
           if(errors.length) report.failures.push({levels,seed,batch,errors,metrics,elapsed})
@@ -55,6 +58,6 @@ for(const {levels,history} of fixtures) {
   }
   report.diversity.push({levels,seeds:24,realPlans:plans.size,groupPlans:groupPlans.size,maxRepeats,minCoverage})
 }
-fs.writeFileSync('docs/verification/scheduler-extension-audit.json',JSON.stringify(report,null,2)+'\n')
+fs.writeFileSync(process.argv[3] || 'docs/verification/scheduler-extension-audit.json',JSON.stringify(report,null,2)+'\n')
 console.log(JSON.stringify({distributions:report.distributions,cases:report.cases,failures:report.failures.length,maxTimeMs:Math.round(report.maxTimeMs),diversity:report.diversity}))
 if(report.failures.length) process.exitCode=1

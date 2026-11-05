@@ -1,6 +1,6 @@
 ﻿const cloud = require('wx-server-sdk')
 const { buildSchedule } = require('./scheduler.cjs')
-const { publicSnapshot, requireCreator, applyScore } = require('./logic.js')
+const { publicSnapshot, requireCreator, applyScore, normalizeRoundProgress } = require('./logic.js')
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const db = cloud.database()
@@ -50,6 +50,7 @@ exports.main = async (event = {}) => {
   }
 
   let match = event.matchId ? await getMatch(event.matchId) : await getByInvite(event.inviteCode)
+  match.rounds = normalizeRoundProgress(match.rounds || [])
   const isCreator = match.creatorOpenId === openId
 
   if (action === 'getMatch' || action === 'joinMatch') return { ok: true, isCreator, match: publicSnapshot(match, isCreator) }
@@ -59,10 +60,15 @@ exports.main = async (event = {}) => {
     validateRevision(match, event)
     const players = Array.isArray(event.players) ? event.players.map(player => ({
       id: player.id, name: String(player.name || '').trim(), level: player.level, status: player.status || 'active'
-    })).filter(player => player.name && ['H', 'M', 'X', 'L'].includes(player.level)) : []
-    if (players.some(player => !Number.isFinite(player.id))) fail('球员编号无效')
-    await updateWithRevision(match, revisionOf(match), { players })
-    match.players = players
+    })) : []
+    const existingIds = new Set((match.players || []).map(player => player.id))
+    if (players.some(player => existingIds.has(player.id) && !player.name)) fail('球员姓名不能为空')
+    if (players.some(player => existingIds.has(player.id) && !['H', 'M', 'X', 'L'].includes(player.level))) fail('球员 ID 必须唯一，等级必须为高、中、次中或低')
+    // Unused new rows may be blank; existing identities require explicit removal.
+    const savedPlayers = players.filter(player => player.name && ['H', 'M', 'X', 'L'].includes(player.level))
+    if (savedPlayers.some(player => !Number.isFinite(player.id))) fail('球员编号无效')
+    await updateWithRevision(match, revisionOf(match), { players: savedPlayers })
+    match.players = savedPlayers
     match.revision = revisionOf(match) + 1
     return { ok: true, isCreator: true, match: publicSnapshot(match, true) }
   }
@@ -141,6 +147,17 @@ exports.main = async (event = {}) => {
     return { ok: true, isCreator: true, match: publicSnapshot(match, true) }
   }
   if (action === 'saveScore') {
+    validateRevision(match, event)
+    if (event.scoreBaseline !== undefined) {
+      const round = match.rounds.find(round => round.id === event.roundId)
+      const baseline = event.scoreBaseline
+      const fields = ['id', 'status', 'score1', 'score2', 'p1', 'p2', 'p3', 'p4']
+      if (!round || !baseline || typeof baseline !== 'object' || Array.isArray(baseline) ||
+        fields.some(field => !Object.prototype.hasOwnProperty.call(baseline, field) ||
+          baseline[field] !== (field === 'score1' || field === 'score2' ? round[field] ?? null : round[field]))) {
+        fail('该局数据已变更，请核对后重新填写比分')
+      }
+    }
     const revision = revisionOf(match)
     applyScore(match, event.roundId, Number(event.score1), Number(event.score2))
     await updateWithRevision(match, revision, { rounds: match.rounds })
