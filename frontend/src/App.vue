@@ -182,10 +182,10 @@
 import { buildSchedule as buildGeneratedSchedule } from './scheduler.js'
 
 const seedPlayers = [
-  { id: 1, name: '阿杰', level: 'H', status: 'active' }, { id: 2, name: '小满', level: 'H', status: 'active' },
-  { id: 3, name: '柚子', level: 'M', status: 'active' }, { id: 4, name: '大鹏', level: 'M', status: 'active' },
-  { id: 5, name: '小鹿', level: 'M', status: 'active' }, { id: 6, name: 'Kiki', level: 'M', status: 'active' },
-  { id: 7, name: '阿南', level: 'L', status: 'active' }, { id: 8, name: '橙子', level: 'L', status: 'active' }
+  { id: 1, name: '球友1', level: 'H', status: 'active' }, { id: 2, name: '球友2', level: 'H', status: 'active' },
+  { id: 3, name: '球友3', level: 'M', status: 'active' }, { id: 4, name: '球友4', level: 'M', status: 'active' },
+  { id: 5, name: '球友5', level: 'M', status: 'active' }, { id: 6, name: '球友6', level: 'M', status: 'active' },
+  { id: 7, name: '球友7', level: 'L', status: 'active' }, { id: 8, name: '球友8', level: 'L', status: 'active' }
 ]
 const pairs = [[1,3,2,4],[5,7,6,8],[1,4,2,3],[5,8,6,7],[1,5,2,6],[3,7,4,8],[1,7,2,8],[3,5,4,6],[1,3,5,7],[2,4,6,8],[1,6,2,5],[3,8,4,7],[1,4,5,8],[2,3,6,7],[1,8,2,7]]
 const seedRounds = pairs.map((p, i) => ({ id: i + 1, seq: i + 1, p1: p[0], p2: p[1], p3: p[2], p4: p[3], score1: i < 2 ? [15, 12][i] : null, score2: i < 2 ? [9, 15][i] : null, status: i < 2 ? 'completed' : i === 2 ? 'active' : 'pending' }))

@@ -133,6 +133,48 @@ page { background: #f6f7f8; color: #28352f; font-size: 14px; }
 .fixture-colon { margin: 0 2px; color: #a3aca6; font-size: 11px; }
 .fixture-vs { color: #a3aca6; font-size: 10px; }
 .section-note { color: #78827c; font-size: 10px; line-height: 1.6; margin: 10px 0; }
+.schedule-heading-actions { display: flex; align-items: center; gap: 10px; }
+.schedule-heading-actions .schedule-adjust-button { padding: 7px 10px; min-height: 34px; width: auto; border: 1px solid #d6e3f0; border-radius: 6px; background: #eef4fb; color: #4d7db0; font-size: 11px; }
+.schedule-edit-help { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; color: #78827c; font-size: 11px; }
+.edit-global-label { color: #238b68; font-size: 10px; }
+.schedule-edit-conflict { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; padding: 8px 10px; background: #fff0df; color: #936529; border-radius: 6px; font-size: 11px; }
+.schedule-edit-conflict .editor-reload { width: auto; padding: 7px 8px; background: transparent; color: #936529; font-size: 11px; }
+.schedule-edit-scroll { height: 60vh; min-height: 230px; width: 100%; border: 1px solid #d6e6dc; border-radius: 8px; background: #f3f7f4; box-sizing: border-box; transition: border-color 160ms; overflow-anchor: none; }
+.schedule-edit-scroll.is-sorting { border-color: #8abca0; }
+.schedule-edit-scroll.at-top { box-shadow: inset 0 3px #238b68; }
+.schedule-edit-scroll.at-bottom { box-shadow: inset 0 -3px #238b68; }
+.schedule-edit-list { position: relative; overflow-anchor: none; }
+.schedule-edit-row { position: relative; height: 74px; padding: 4px 6px; box-sizing: border-box; transition: none; }
+.is-sorting .schedule-edit-row { transition: transform 180ms cubic-bezier(.22,.8,.3,1); }
+.schedule-edit-card { display: flex; align-items: center; height: 100%; padding-right: 8px; box-sizing: border-box; border: 1px solid #b4d7c1; border-radius: 7px; background: #fff; transition: transform 180ms, box-shadow 180ms, background 180ms; }
+.schedule-edit-row.active .schedule-edit-card { background: #eff8f2; border-color: #81b99a; }
+.schedule-edit-row.completed .schedule-edit-card { background: #f7f9f7; border-color: #e0e7e2; }
+.schedule-edit-row.is-yielding .schedule-edit-card { transform: scale(.98); background: #f6fbf7; }
+.schedule-edit-row.is-dragging { z-index: 3; transition: none; }
+.schedule-edit-row.is-dragging .schedule-edit-card { background: #e6f5eb; border: 2px solid #238b68; box-shadow: 0 5px 12px rgba(29,92,56,.19); }
+.schedule-edit-row.is-settling { transition: transform 150ms cubic-bezier(.2,.8,.3,1); }
+.schedule-edit-row.is-dragging.is-settling .schedule-edit-card { box-shadow: 0 1px 3px rgba(29,92,56,.1); }
+.schedule-drop-slot { position: absolute; left: 6px; right: 6px; height: 66px; border: 1px dashed #74af8a; border-radius: 7px; box-sizing: border-box; background: #e4eee7; transition: top 180ms cubic-bezier(.22,.8,.3,1); }
+.schedule-drag-handle, .schedule-locked-mark { display: flex; justify-content: center; align-items: center; flex: 0 0 32px; align-self: stretch; color: #78827c; font-size: 23px; }
+.schedule-drag-handle { color: #238b68; touch-action: none; }
+.schedule-locked-mark { color: #a3aca6; font-size: 16px; }
+.edit-round-number { display: flex; flex-direction: column; flex: 0 0 48px; }
+.edit-round-number .round-index { font-size: 12px; }
+.edit-round-number .row-status { font-size: 9px; }
+.edit-fixture-teams { display: flex; flex: 1; align-items: center; min-width: 0; }
+.edit-fixture-team { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 1px; color: #28352f; text-align: center; font-size: 12px; line-height: 1.6; }
+.edit-fixture-team text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-team-blue { color: #4d7db0; }
+.edit-fixture-vs { flex: 0 0 30px; text-align: center; font-size: 10px; color: #a3aca6; }
+.schedule-edit-row .schedule-replace-button { width: auto; padding: 8px 6px; margin-left: 5px; border-radius: 5px; background: #eef4fb; color: #4d7db0; font-size: 11px; }
+.schedule-locked-label { flex: 0 0 34px; margin-left: 5px; text-align: center; font-size: 9px; color: #a3aca6; }
+.replace-modal { max-height: 85vh; }
+.replace-player-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+.replace-player-picker { min-width: 0; padding: 12px; border: 1px solid #e3e8e5; border-radius: 8px; background: #f4faf6; }
+.replace-blue { background: #eef4fb; border-color: #d6e3f0; }
+.replace-team-label { display: block; font-size: 10px; color: #78827c; }
+.replace-player-value { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px; font-size: 14px; color: #28352f; word-break: break-all; }
+.replace-chevron { color: #78827c; font-size: 12px; }
 .ranking-hero { display: flex; align-items: center; padding: 12px; border: 1px solid #e3e8e5; border-radius: 8px; background: #fff; color: #28352f; box-shadow: none; margin-bottom: 12px; }
 .hero-copy { flex: 1; min-width: 0; }
 .ranking-kicker { display: block; color: #78827c; font-size: 10px; font-weight: 400; }

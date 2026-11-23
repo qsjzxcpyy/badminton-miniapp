@@ -2,16 +2,18 @@ const config = require('../../config')
 const LEVELS = ['H', 'M', 'X', 'L']
 const { decorateMatch, decoratePlayers, filterRounds } = require('./view-model')
 const { friendlyErrorMessage } = require('./error-message')
+const { scheduleEditorData, scheduleEditorMethods } = require('./schedule-editor')
 function scoreBaseline(round) {
   return { id:round.id, status:round.status, score1:round.score1 ?? null, score2:round.score2 ?? null,
     p1:round.p1, p2:round.p2, p3:round.p3, p4:round.p4 }
 }
 Page({
-  data: { scoreSaving:false, selectedPlayerId:'', selectedPlayerName:'', schedulePlayers:[], restingPlayers:[], progressPercent:0, remainingCount:0, remainingMinutes:0, isFinished:false, scheduleBusy:false, scheduleAction:'', levels:['高','中','次中','低'], screen:'entry', entryMode:'join', inviteCode:'', createName:'羽毛球友谊赛', createInvite:'', error:'', notice:'', match:null, isCreator:false, currentRound:null, nextRound:null, players:[], adminPlayers:[], rounds:[], filteredRounds:[], playerCount:0, roundCount:0, filteredRoundCount:0, scheduleFilter:'all', rankingRows:[], rankingLeader:null, completedCount:0, ranking:[], score1:'', score2:'', editingRound:null, editScore1:'', editScore2:'', newPlayerName:'', newPlayerLevel:'M', newPlayerLevelIndex:1, newPlayerLevelLabel:'中', pollTimer:null },
+  ...scheduleEditorMethods,
+  data: { ...scheduleEditorData, scoreSaving:false, selectedPlayerId:'', selectedPlayerName:'', schedulePlayers:[], restingPlayers:[], progressPercent:0, remainingCount:0, remainingMinutes:0, isFinished:false, scheduleBusy:false, scheduleAction:'', levels:['高','中','次中','低'], screen:'entry', entryMode:'join', inviteCode:'', createName:'羽毛球友谊赛', createInvite:'', error:'', notice:'', match:null, isCreator:false, currentRound:null, nextRound:null, players:[], adminPlayers:[], rounds:[], filteredRounds:[], playerCount:0, roundCount:0, filteredRoundCount:0, scheduleFilter:'all', rankingRows:[], rankingLeader:null, completedCount:0, ranking:[], score1:'', score2:'', editingRound:null, editScore1:'', editScore2:'', newPlayerName:'', newPlayerLevel:'M', newPlayerLevelIndex:1, newPlayerLevelLabel:'中', pollTimer:null },
   onLoad(options) { if (options && options.inviteCode) this.setData({ inviteCode:String(options.inviteCode) }) },
   onShow() { if (this.data.match) { this.refresh(); this.startPolling() } },
-  onHide() { this.stopPolling() },
-  onUnload() { this.stopPolling() },
+  onHide() { this.stopPolling(); this.cancelScheduleDrag() },
+  onUnload() { this.stopPolling(); this.clearScheduleDrag() },
   call(action, payload = {}) {
     if (!wx.cloud || !config.envId || config.envId.includes('请填写')) return Promise.reject(new Error('请先在 miniprogram/config.js 填写云开发环境 ID'))
     return wx.cloud.callFunction({ name:'match', data:{ action, ...payload } }).then(response => { const result = response.result || {}; if (!result.ok) throw new Error(result.error || '操作失败'); return result })
@@ -31,6 +33,7 @@ Page({
   applySnapshot(snapshot, preserveRoster = false) {
     if (this.data.match && this.data.match.id === snapshot.id &&
       (snapshot.revision || 0) < (this.data.match.revision || 0)) return false
+    this.syncScheduleEditor(snapshot)
     const closedEditor = this.data.editingRound && (!this.data.match || this.data.match.id !== snapshot.id ||
       !(snapshot.rounds || []).some(round => round.id === this.data.editingRound.id))
     const sameMatch = this.data.match && this.data.match.id === snapshot.id
@@ -43,7 +46,8 @@ Page({
     const selectedPlayerId = selectedPlayer ? selectedPlayer.id : ''
     const filteredRounds = filterRounds(view.rounds, this.data.scheduleFilter, selectedPlayerId)
     const sameRound = this.data.match && this.data.match.id === snapshot.id &&
-      this.data.currentRound && view.currentRound && this.data.currentRound.id === view.currentRound.id
+      this.data.currentRound && view.currentRound && this.data.currentRound.id === view.currentRound.id &&
+      ['p1','p2','p3','p4'].every(field => this.data.currentRound[field] === view.currentRound[field])
     if (!sameRound) { this._scoreDraftFields = {}; this._scoreBaseline = undefined }
     if (closedEditor) this._editScoreBaseline = undefined
     const scores = {}
@@ -128,6 +132,8 @@ Page({
   switchScreen(e) {
     const screen = e.currentTarget.dataset.screen
     if (screen === 'admin' && !this.data.isCreator) return
+    if (this.data.scheduleSaving) return
+    if (screen !== 'schedule') this.closeScheduleEditor()
     this.setData({ screen }, () => this.scrollToTop())
     if (screen === 'admin') this.refresh()
   },

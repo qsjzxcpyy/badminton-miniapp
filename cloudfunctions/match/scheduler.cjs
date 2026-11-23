@@ -77,6 +77,8 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
   if (new Set(players.map(p => p.id)).size !== n || players.some(p => LEVEL_WEIGHT[p.level] === undefined)) {
     throw new Error('球员 ID 必须唯一，等级必须为高、中、次中或低')
   }
+  const balancedSix = n === 6 && players.filter(p => p.level === 'H').length === 1
+    && players.filter(p => p.level === 'M').length === 3 && players.filter(p => p.level === 'L').length === 2
   const indexFor = new Map(players.map((p, i) => [p.id, i]))
   const indices = players.map((_, i) => i)
   const limit = n >= 6 ? 2 : n === 5 ? 4 : Infinity
@@ -153,6 +155,9 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
   const { lower, upper } = quotas
   const initialTotal = initial.counts.reduce((sum, count) => sum + count, 0)
   const preferred = groups.filter(g => g.legal)
+  // This roster needs H+L vs M+M as a balanced fallback. Opponent diversity
+  // must not admit H+M vs M+M (or H+L vs M+L), even when extending history.
+  const fallback = balancedSix ? groups.filter(g => g.gap === 0) : groups
   // Short continuations need exploration among similarly scored candidates;
   // sub-unit jitter cannot cross the historical partner/quartet penalties.
   const continuation = previousRounds.length > 0
@@ -415,7 +420,7 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
   const continuations = []
   // Search strict-level rotations first. Only relax levels; quotas, opening
   // rest and streak constraints remain hard, including when extending history.
-  for (const pool of [preferred, groups]) {
+  for (const pool of [preferred, fallback]) {
     if (!pool.length) continue
     const bounds = capacityBounds(pool)
     if (!bounds) continue
@@ -424,7 +429,7 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
     // retaining only the one deterministic low-fallback rest-first result.
     const fallbackFloor = Math.max(1, ...indices.map(i => preferred.some(g => g.set.has(i))
       ? 0 : Math.max(0, lower[i] - initial.counts[i])))
-    const budgets = continuation && pool === groups
+    const budgets = continuation && pool === fallback
       ? [...new Set([fallbackFloor, fallbackFloor + 1, Infinity])] : [Infinity]
     for (const fallbackBudget of budgets) {
       const modes = n === 7 && !continuation ? [true, false] : [false]
@@ -454,7 +459,9 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
     }
     if (best) break
   }
-  if (!best) throw new Error('当前历史赛程无法同时满足局数与休息约束，请增加场次或重新生成未打赛程')
+  if (!best) throw new Error(balancedSix
+    ? '当前历史赛程无法同时满足实力均衡、局数与连打限制，请由管理员重新开始比赛后排赛'
+    : '当前历史赛程无法同时满足局数与休息约束，请增加场次或重新生成未打赛程')
   // Refine a complete strict plan, preserving its workload ceiling. A failed
   // diversity search keeps the valid incumbent instead of relaxing recovery
   // or introducing mixed-strength rounds just to change a quartet sooner.
@@ -582,7 +589,107 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
       }
     }
   }
-  return best.rounds.map(split => ({ p1: players[split[0]].id, p2: players[split[1]].id, p3: players[split[2]].id, p4: players[split[3]].id }))
+  let finalRounds = best.rounds
+  if (balancedSix) {
+    // Six-player attendance is tightly constrained: zero-gap quartets can
+    // leave one middle opposing the sole high in every appearance. Relabel
+    // only the generated suffix, retaining zero-gap quartets throughout.
+    // History, each ID's suffix quota and the incumbent workload caps stay
+    // fixed. This deterministic refinement consumes no additional randomness.
+    const high = indices.find(i => players[i].level === 'H')
+    const workloadCap = Math.max(...best.doubles)
+    const spreadCap = workloadCap - Math.min(...best.doubles)
+    const totalCap = best.doubles.reduce((sum, count) => sum + count, 0)
+    const suffixCounts = best.counts.map((count, i) => count - initial.counts[i])
+
+    function optimizeTeams(rounds, improve) {
+      const partners = [...initial.partners], opponents = [...initial.opponents]
+      const fixtures = new Map(initial.fixtures)
+      let fixtureRepeats = [...fixtures.values()].reduce((sum, count) => sum + count * count, 0)
+      function update(split, delta) {
+        for (const [a,b] of [[split[0],split[1]], [split[2],split[3]]]) partners[pairIndex(a,b)] += delta
+        for (const a of split.slice(0,2)) for (const b of split.slice(2)) opponents[pairIndex(a,b)] += delta
+        const key = fixtureKey(split), count = fixtures.get(key) || 0
+        fixtureRepeats += 2 * count * delta + 1
+        fixtures.set(key, count + delta)
+      }
+      function score() {
+        const versus = middlePlayers.map(i => opponents[pairIndex(high,i)])
+        const missing = middlePlayers.filter(i => !partners[pairIndex(high,i)]).length
+        // First remove all-games opposition, then cover real H/M partners.
+        // Counts include immutable history; fixed per-ID totals make exposure
+        // comparable across candidates, including short continuations.
+        return [middlePlayers.filter((i,j) => best.counts[i] > 0 && versus[j] === best.counts[i]).length,
+          missing, Math.max(...versus), versus.reduce((sum, count) => sum + count * count, 0),
+          partners.reduce((sum, count) => sum + count * count, 0), fixtureRepeats,
+          opponents.reduce((sum, count) => sum + count * count, 0)]
+      }
+      for (const split of rounds) update(split, 1)
+      let cost = score()
+      // Coordinate descent rather than 3^roundCount split enumeration.
+      // At most four sweeps, three minimum-gap splits per quartet.
+      if (improve) for (let pass = 0; pass < 4; pass++) {
+        let changed = false
+        for (let step = 0; step < rounds.length; step++) {
+          const j = pass % 2 ? rounds.length - 1 - step : step
+          const original = rounds[j]
+          const group = groups[groupForKey.get([...original].sort((a,b) => a-b).join(','))]
+          update(original, -1)
+          let chosen = original, chosenCost = cost
+          for (const split of group.splits) {
+            update(split, 1)
+            const candidateCost = score()
+            if (compare(candidateCost, chosenCost) < 0) { chosen = split; chosenCost = candidateCost }
+            update(split, -1)
+          }
+          update(chosen, 1)
+          rounds[j] = chosen
+          changed ||= chosen !== original
+          cost = chosenCost
+        }
+        if (!changed) break
+      }
+      return { rounds, cost }
+    }
+
+    let refined = optimizeTeams(best.rounds, false)
+    const exposureCap = refined.cost[2]
+    const seen = new Set()
+    function consider(permutation) {
+      if (indices.some(i => suffixCounts[i] !== suffixCounts[permutation[i]])) return
+      const attendance = best.rounds.map(split => [...split].map(i => permutation[i]).sort((a,b) => a-b))
+      const key = attendance.map(split => split.join(',')).join(';')
+      if (seen.has(key)) return
+      seen.add(key)
+      const streaks = [...initial.streaks], rests = [...initial.rests], doubles = [...initial.doubles]
+      let previous = initial.previous
+      const rounds = []
+      for (const split of attendance) {
+        const group = groups[groupForKey.get(split.join(','))]
+        if (group.gap !== 0 || split.filter(i => previous.has(i)).length > 2) return
+        for (const i of indices) {
+          const playing = group.set.has(i)
+          if (playing && streaks[i]) doubles[i]++
+          streaks[i] = playing ? streaks[i] + 1 : 0
+          rests[i] = playing ? 0 : rests[i] + 1
+          if (streaks[i] > 2 || rests[i] > 2 || doubles[i] > workloadCap) return
+        }
+        previous = group.set
+        rounds.push(group.splits[0])
+      }
+      if (Math.max(...doubles) - Math.min(...doubles) > spreadCap || doubles.reduce((sum, count) => sum + count, 0) > totalCap) return
+      const candidate = optimizeTeams(rounds, true)
+      if (candidate.cost[2] <= exposureCap && compare(candidate.cost, refined.cost) < 0) refined = candidate
+    }
+    // Exactly 6! mappings at most; dedup identical attendance before replay.
+    function permute(chosen, remaining) {
+      if (!remaining.length) { consider(chosen); return }
+      for (const i of remaining) permute([...chosen, i], remaining.filter(j => j !== i))
+    }
+    permute([], indices)
+    finalRounds = refined.rounds
+  }
+  return finalRounds.map(split => ({ p1: players[split[0]].id, p2: players[split[1]].id, p3: players[split[2]].id, p4: players[split[3]].id }))
 }
 
 module.exports = { buildSchedule, isLegalGroup }

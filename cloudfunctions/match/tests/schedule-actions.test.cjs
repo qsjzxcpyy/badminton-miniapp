@@ -1,4 +1,4 @@
-﻿const assert=require('node:assert/strict')
+const assert=require('node:assert/strict')
 const test=require('node:test')
 const fs=require('node:fs')
 const path=require('node:path')
@@ -24,6 +24,43 @@ function matchWithSchedule(levels) {
   const players=[...levels].map((level,i)=>({id:i+1,name:`P${i+1}`,level,status:'active'}))
   const rounds=buildSchedule({players,roundCount:15,random:rng(3)}).map((r,i)=>({...r,id:i+1,seq:i+1,status:i===0?'active':'pending',score1:null,score2:null}))
   return {_id:'local',creatorOpenId:'creator',revision:2,players,rounds}
+}
+
+for (const action of ['restartMatch', 'generateSchedule', 'extendSchedule']) {
+  test(`${action} keeps the six-player special roster at equal team strength`, async () => {
+    const weights = { H: 3, M: 2, L: 1 }
+    for (const seed of [1, 7, 239]) {
+      const match = matchWithSchedule('HMMMLL'), before = structuredClone(match.rounds)
+      const { call, stored } = harness(match, seed)
+      await call({ action, matchId: 'local', revision: match.revision, count: 5 })
+      const added = action === 'restartMatch' ? stored.rounds : stored.rounds.slice(action === 'extendSchedule' ? 15 : 1)
+      for (const round of added) {
+        const levels = [round.p1, round.p2, round.p3, round.p4].map(id => stored.players.find(p => p.id === id).level)
+        assert.equal(weights[levels[0]] + weights[levels[1]], weights[levels[2]] + weights[levels[3]])
+        assert.notEqual(levels.slice().sort().join(''), 'HMMM')
+      }
+      if (action !== 'restartMatch') assert.deepEqual(structuredClone(stored.rounds.slice(0, action === 'extendSchedule' ? 15 : 1)), before.slice(0, action === 'extendSchedule' ? 15 : 1))
+      const report = analyze(stored.players, stored.rounds)
+      assert.ok(report.spread <= 1 && report.maxStreak <= 2 && report.maxRest <= 2)
+      assert.equal(stored.rounds.filter(r => r.status === 'active').length, 1)
+    }
+  })
+}
+
+for (const action of ['generateSchedule', 'extendSchedule']) {
+  test(`${action} leaves stored scores and schedule intact when balanced continuation is impossible`, async () => {
+    const match = matchWithSchedule('HMMMLL')
+    const cycle = [[2,6,4,5], [1,3,2,4], [1,6,3,5]]
+    match.rounds = Array.from({ length: 15 }, (_, i) => ({
+      id: i + 1, seq: i + 1,
+      ...Object.fromEntries(cycle[i % 3].map((id, slot) => [`p${slot + 1}`, id])),
+      status: i < 4 ? 'completed' : i === 4 ? 'active' : 'pending',
+      score1: i < 4 ? 21 : null, score2: i < 4 ? 17 : null
+    }))
+    const { call, stored } = harness(match), before = structuredClone(stored)
+    await assert.rejects(call({ action, matchId: 'local', revision: match.revision, count: 5 }), /历史赛程.*无法.*实力均衡/)
+    assert.deepEqual(stored, before)
+  })
 }
 
 for (const action of ['restartMatch', 'generateSchedule', 'extendSchedule']) {

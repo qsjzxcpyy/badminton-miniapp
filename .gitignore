@@ -35,3 +35,10 @@ node_modules/
 output/
 outputs/
 project.private.config.json
+
+# Local verification evidence may contain player data or machine configuration
+/review-artifacts/
+/docs/verification/*/
+/docs/verification/*.json
+/docs/verification/*.txt
+/docs/verification/*.log

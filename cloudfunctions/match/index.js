@@ -1,6 +1,7 @@
-﻿const cloud = require('wx-server-sdk')
+const cloud = require('wx-server-sdk')
 const { buildSchedule } = require('./scheduler.cjs')
 const { publicSnapshot, requireCreator, applyScore, normalizeRoundProgress } = require('./logic.js')
+const { reorderRounds, updateRoundPlayers } = require('./schedule-edit.js')
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const db = cloud.database()
@@ -162,6 +163,26 @@ exports.main = async (event = {}) => {
     applyScore(match, event.roundId, Number(event.score1), Number(event.score2))
     await updateWithRevision(match, revision, { rounds: match.rounds })
     match.revision = revision + 1
+    return { ok: true, isCreator, match: publicSnapshot(match, isCreator) }
+  }
+
+  if (action === 'reorderRounds') {
+    if (event.revision === undefined) fail('调整赛程需要最新数据，请刷新后重试')
+    validateRevision(match, event)
+    const rounds = reorderRounds(match.rounds || [], event.roundIds)
+    await updateWithRevision(match, revisionOf(match), { rounds })
+    match.rounds = rounds
+    match.revision = revisionOf(match) + 1
+    return { ok: true, isCreator, match: publicSnapshot(match, isCreator) }
+  }
+
+  if (action === 'updateRoundPlayers') {
+    if (event.revision === undefined) fail('调整比赛需要最新数据，请刷新后重试')
+    validateRevision(match, event)
+    const rounds = updateRoundPlayers(match.rounds || [], event.roundId, event.playerIds, activePlayers(match).map(player => player.id))
+    await updateWithRevision(match, revisionOf(match), { rounds })
+    match.rounds = rounds
+    match.revision = revisionOf(match) + 1
     return { ok: true, isCreator, match: publicSnapshot(match, isCreator) }
   }
 
