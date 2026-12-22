@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict')
+﻿const assert=require('node:assert/strict')
 const test=require('node:test')
 const fs=require('node:fs')
 const path=require('node:path')
@@ -24,6 +24,35 @@ function matchWithSchedule(levels) {
   const players=[...levels].map((level,i)=>({id:i+1,name:`P${i+1}`,level,status:'active'}))
   const rounds=buildSchedule({players,roundCount:15,random:rng(3)}).map((r,i)=>({...r,id:i+1,seq:i+1,status:i===0?'active':'pending',score1:null,score2:null}))
   return {_id:'local',creatorOpenId:'creator',revision:2,players,rounds}
+}
+
+for (const action of ['restartMatch', 'generateSchedule', 'extendSchedule']) {
+  test(`${action} never schedules three high players together for the eight-player special roster`, async () => {
+    for (const seed of [1, 7, 239]) {
+      const match = matchWithSchedule('HHHMMMLX')
+      if (action === 'generateSchedule') {
+        Object.assign(match.rounds[0], { p1: 1, p2: 2, p3: 3, p4: 4, status: 'completed', score1: 21, score2: 18 })
+        match.rounds[1].status = 'active'
+      }
+      const prefix = action === 'generateSchedule' ? structuredClone(match.rounds[0]) : null
+      const { call, stored } = harness(match, seed)
+      await call({ action, matchId: 'local', revision: match.revision, count: 5 })
+      const added = action === 'restartMatch' ? stored.rounds
+        : action === 'generateSchedule' ? stored.rounds.slice(1)
+          : stored.rounds.slice(15)
+      for (const round of added) {
+        const players = [round.p1, round.p2, round.p3, round.p4]
+          .map(id => stored.players.find(player => player.id === id))
+        const highCount = players.filter(player => player.level === 'H').length
+        assert.ok(highCount <= 2, `${action}, seed ${seed}: three high players in one game`)
+        if (highCount === 2) {
+          assert.equal(players.slice(0, 2).filter(player => player.level === 'H').length, 1)
+          assert.equal(players.slice(2).filter(player => player.level === 'H').length, 1)
+        }
+      }
+      if (prefix) assert.equal(JSON.stringify(stored.rounds[0]), JSON.stringify(prefix))
+    }
+  })
 }
 
 for (const action of ['restartMatch', 'generateSchedule', 'extendSchedule']) {

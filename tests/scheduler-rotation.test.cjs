@@ -41,6 +41,30 @@ test('actual high/middle partnerships cover all three middles and rotate quartet
     assert.ok(quartets.size >= 6, `${levels} seed ${seed}: ${quartets.size} quartets`)
   }
 })
+test('eight-player H3 M3 L1 X1 schedules never put all three high players in one game', () => {
+  const players = roster('HHHMMMLX')
+  for (let seed = 1; seed <= 8; seed++) {
+    const rounds = buildSchedule({ players, roundCount: 15, random: random(seed) })
+    for (const round of rounds) {
+      const highPlayers = ids(round).filter(id => players.find(player => player.id === id).level === 'H')
+      assert.ok(highPlayers.length <= 2, `seed ${seed}, round ${round.seq}: ${highPlayers.length} high players`)
+    }
+  }
+})
+test('eight-player H3 M3 L1 X1 extensions keep every newly generated game below three high players', () => {
+  const players = roster('HHHMMMLX')
+  for (let seed = 1; seed <= 12; seed++) {
+    let history = buildSchedule({ players, roundCount: 15, random: random(seed) })
+    for (let extension = 0; extension < 3; extension++) {
+      const added = buildSchedule({ players, previousRounds: history, roundCount: 5, random: random(seed + 31 + extension) })
+      for (const round of added) {
+        const highCount = ids(round).filter(id => players.find(player => player.id === id).level === 'H').length
+        assert.ok(highCount <= 2, `seed ${seed}, extension ${extension + 1}: ${highCount} high players`)
+      }
+      history = history.concat(added)
+    }
+  }
+})
 test('extension preserves quotas, partners and streaks across the history boundary', () => {
   const players = roster('HHMMMXLL')
   const previousRounds = buildSchedule({ players, roundCount: 15, random: random(3) })
