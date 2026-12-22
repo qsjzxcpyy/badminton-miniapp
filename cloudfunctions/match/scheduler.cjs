@@ -79,11 +79,6 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
   }
   const balancedSix = n === 6 && players.filter(p => p.level === 'H').length === 1
     && players.filter(p => p.level === 'M').length === 3 && players.filter(p => p.level === 'L').length === 2
-  // Three highs in one game can only split as HH vs HM. Exclude that quartet
-  // for this exact roster while keeping every other distribution unchanged.
-  const avoidThreeHighSameGame = n === 8 && players.filter(p => p.level === 'H').length === 3
-    && players.filter(p => p.level === 'M').length === 3 && players.filter(p => p.level === 'L').length === 1
-    && players.filter(p => p.level === 'X').length === 1
   const indexFor = new Map(players.map((p, i) => [p.id, i]))
   const indices = players.map((_, i) => i)
   const limit = n >= 6 ? 2 : n === 5 ? 4 : Infinity
@@ -102,11 +97,9 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
       - LEVEL_WEIGHT[players[split[2]].level] - LEVEL_WEIGHT[players[split[3]].level])
     const gap = Math.min(...splits.map(balance))
     return { ids, index, set: new Set(ids), legal: isLegalGroup(ids.map(i => players[i].id), players), gap,
-      highCount: ids.filter(i => players[i].level === 'H').length,
       splits: splits.filter(split => balance(split) === gap),
       pairs: combinations(ids, 2).map(([a,b]) => pairIndex(a,b)) }
   })
-  const eligibleGroups = avoidThreeHighSameGame ? groups.filter(group => group.highCount <= 2) : groups
   const groupForKey = new Map(groups.map(g => [g.ids.join(','), g.index]))
   const initial = {
     counts: Array(n).fill(0), streaks: Array(n).fill(0), rests: Array(n).fill(0), lastRuns: Array(n).fill(0), doubles: Array(n).fill(0),
@@ -161,10 +154,10 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
   if (!quotas) throw new Error('当前历史赛程无法同时满足局数与休息约束，请增加场次或重新生成未打赛程')
   const { lower, upper } = quotas
   const initialTotal = initial.counts.reduce((sum, count) => sum + count, 0)
-  const preferred = eligibleGroups.filter(g => g.legal)
+  const preferred = groups.filter(g => g.legal)
   // This roster needs H+L vs M+M as a balanced fallback. Opponent diversity
   // must not admit H+M vs M+M (or H+L vs M+L), even when extending history.
-  const fallback = balancedSix ? eligibleGroups.filter(g => g.gap === 0) : eligibleGroups
+  const fallback = balancedSix ? groups.filter(g => g.gap === 0) : groups
   // Short continuations need exploration among similarly scored candidates;
   // sub-unit jitter cannot cross the historical partner/quartet penalties.
   const continuation = previousRounds.length > 0
@@ -237,7 +230,7 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
       }
       if (minimum > total || maximum < total) { extensionMemo.set(key, 0); return 0 }
       let choices = 0
-      for (const group of eligibleGroups) {
+      for (const group of groups) {
         if (group.ids.filter(i => previous.has(i)).length > 2) continue
         const nextCounts = [], nextStreaks = [], nextRests = [], nextRuns = [], nextRecoveries = [], nextMasks = []
         let valid = true
@@ -499,9 +492,9 @@ function buildSchedule({ players, roundCount, random = Math.random, previousRoun
     const workloadLimit = rolling ? Math.max(2, ...best.doubles) : Infinity
     const spreadLimit = rolling ? Math.max(2, bestCost[4]) : Infinity
     const refinementCaps = rolling ? initial.doubles.map(count => Math.max(count, workloadLimit)) : null
-    const closerGaps = [...new Set(eligibleGroups.map(group => group.gap))].filter(gap => gap < worstGap).sort((a,b) => a-b)
+    const closerGaps = [...new Set(groups.map(group => group.gap))].filter(gap => gap < worstGap).sort((a,b) => a-b)
     for (const gap of closerGaps) {
-      const pool = eligibleGroups.filter(group => group.gap <= gap)
+      const pool = groups.filter(group => group.gap <= gap)
       const bounds = capacityBounds(pool)
       if (!bounds) continue
       const candidates = []
