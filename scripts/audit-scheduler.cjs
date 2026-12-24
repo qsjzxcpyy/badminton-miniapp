@@ -33,7 +33,7 @@ function analyze(players, rounds) {
   const counts = [], doubles = [], partners = {}, opponents = {}, quartets = {}, fixtures = {}
   let maxStreak = 0, maxRest = 0, maxRestAfterDouble = 0, openingOverlap = 0, unbalancedSplits = 0
   let personalRepeatedWindows = 0, openingPersonalLocks = 0, maxPersonalGroupRun = 0
-  const weights = { H:3, M:2, X:1.5, L:1 }, weight = id => weights[players.find(p => p.id === id).level]
+  const weights = { H:3, G:2.5, M:2, X:1.5, L:1 }, weight = id => weights[players.find(p => p.id === id).level]
   const key = a => [...a].sort((a,b) => a-b).join(',')
   for (const p of players) {
     let count = 0, streak = 0, rest = 0, consecutive = 0, lastRun = 0

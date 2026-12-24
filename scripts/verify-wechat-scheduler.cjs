@@ -57,13 +57,15 @@ try {
     page.setData({screen:'admin',isCreator:true,error:'',notice:''})
     return {players:page.data.players.length}
   },snapshot)
-  pageCall('changeNewLevel',{detail:{value:'3'}})
+  pageCall('changeNewLevel',{detail:{value:'1'}})
+  assert.equal(data().newPlayerLevel,'G'); assert.equal(data().newPlayerLevelLabel,'次高')
+  pageCall('changeNewLevel',{detail:{value:'4'}})
   let state=data()
-  assert.equal(state.newPlayerLevel,'L'); assert.equal(state.newPlayerLevelIndex,3); assert.equal(state.newPlayerLevelLabel,'低')
+  assert.equal(state.newPlayerLevel,'L'); assert.equal(state.newPlayerLevelIndex,4); assert.equal(state.newPlayerLevelLabel,'低')
   assert.match(tool('automation_element_action',{action:'text',selector:'.new-level'}),/低/)
-  pageCall('changePlayer',{currentTarget:{dataset:{id:players[0].id,field:'level'}},detail:{value:'2'}})
+  pageCall('changePlayer',{currentTarget:{dataset:{id:players[0].id,field:'level'}},detail:{value:'3'}})
   state=data()
-  assert.equal(state.players[0].level,'X');assert.equal(state.adminPlayers[0].levelLabel,'次中');assert.equal(state.adminPlayers[0].levelIndex,2)
+  assert.equal(state.players[0].level,'X');assert.equal(state.adminPlayers[0].levelLabel,'次中');assert.equal(state.adminPlayers[0].levelIndex,3)
   assert.match(tool('automation_element_action',{action:'text',selector:'.player-level'}),/次中/)
   tool('simulator_screenshot',{path:path.join(directory,'wechat-level-picker.jpg'),'wait-for-selector':'.player-level'})
   const actions=evaluate(function(){return getCurrentPages()[getCurrentPages().length-1].__schedulerActions})
@@ -80,7 +82,7 @@ try {
       return originalMock.call(this,action,payload)
     }
     try {
-      const saving=page.changePlayer({currentTarget:{dataset:{id:8,field:'level'}},detail:{value:'2'}})
+      const saving=page.changePlayer({currentTarget:{dataset:{id:8,field:'level'}},detail:{value:'3'}})
       const generating=page.generateSchedule()
       await new Promise(resolve=>setTimeout(resolve,0))
       const waited=calls.filter(c=>c.action==='generateSchedule').length===0

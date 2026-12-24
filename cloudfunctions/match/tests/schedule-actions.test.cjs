@@ -26,6 +26,35 @@ function matchWithSchedule(levels) {
   return {_id:'local',creatorOpenId:'creator',revision:2,players,rounds}
 }
 
+test('two per tier: restart, replan around an active ML vs ML and append through the cloud entry', async () => {
+  const match = matchWithSchedule('HHGGMMLL')
+  Object.assign(match.rounds[0], { p1: 5, p2: 7, p3: 6, p4: 8 })
+  match.players.push({ id: 9, name: 'P9', level: 'H', status: 'withdrawn' })
+  const { call, stored } = harness(match, 37)
+  const players = match.players.slice(0, 8)
+  for (const action of ['generateSchedule', 'extendSchedule', 'restartMatch']) {
+    const before = structuredClone(stored.rounds)
+    await call({ action, matchId: 'local', revision: stored.revision, count: 5 })
+    const { rounds } = stored
+    if (action === 'generateSchedule') assert.deepEqual(structuredClone(rounds[0]), before[0])
+    if (action === 'extendSchedule') assert.deepEqual(structuredClone(rounds.slice(0, 15)), before)
+    assert.equal(rounds.length, action === 'extendSchedule' ? 20 : 15)
+    assert.equal(rounds.filter(r => r.status === 'active').length, 1)
+    const m = analyze(players, rounds)
+    assert.equal(m.openingOverlap, 0)
+    assert.equal(m.simultaneousDoubleTransitions, 0)
+    assert.equal(m.personalRepeatedWindows, 0)
+    assert.ok(m.distinctQuartets >= 6 && m.spread <= 1)
+    const groups = rounds.map(r => [r.p1,r.p2,r.p3,r.p4].map(id => players[id-1].level).sort().join(''))
+    assert.ok(groups.every(s => ['GGHH','LLMM','GHHM','GLLM'].includes(s)))
+    if (action !== 'extendSchedule') {
+      assert.equal(groups.filter(s => s === 'GGHH').length, 4)
+      assert.equal(groups.filter(s => s === 'LLMM').length, 4)
+      assert.equal(m.repeatedFixtures, 4)
+    }
+  }
+})
+
 for (const action of ['restartMatch', 'generateSchedule', 'extendSchedule']) {
   test(`${action} keeps the six-player special roster at equal team strength`, async () => {
     const weights = { H: 3, M: 2, L: 1 }

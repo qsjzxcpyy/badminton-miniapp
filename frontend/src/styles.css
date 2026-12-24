@@ -138,6 +138,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .player-row { display: flex; align-items: center; gap: 8px; padding: 11px 0; border-bottom: 1px solid #edf3ed; font-size: 13px; }
 .player-row strong { flex: 1; }
 .level-badge { padding: 4px 8px; border-radius: 6px; font-size: 10px; font-weight: 850; }
+.level-G { color: #a44c18; background: #ffeedf; }
 .level-H { color: #c75c54; background: #fdebe7; }.level-M { color: #bd772f; background: #fff0df; }.level-X { color: #8b62b8; background: #f1eaff; }.level-L { color: var(--blue); background: #e9f0ff; }
 .player-status-select { border: 1px solid var(--line); border-radius: 8px; background: #f8fbf8; color: var(--green-dark); padding: 5px 3px; font-size: 10px; }
 .remove-button, .close-button { border: 0; background: transparent; color: #c75c54; font-size: 21px; line-height: 1; padding: 3px; }

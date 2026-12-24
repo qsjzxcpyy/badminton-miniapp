@@ -150,7 +150,7 @@
           <div class="admin-panel">
             <div class="panel-heading"><h4>参赛名单</h4><span>水平仅管理员可见</span></div>
             <div v-for="player in visibleAdminPlayers" :key="player.id" class="player-row"><div class="avatar small" :style="{ background: avatarColor(player.id) }">{{ player.name.slice(0, 1) }}</div><strong>{{ player.name }}</strong><span class="level-badge" :class="'level-' + player.level">{{ levelName(player.level) }}</span><select class="player-status-select" :value="player.status || 'active'" @change="setPlayerStatus(player.id, $event.target.value)" aria-label="Player status"><option value="active">正常</option><option value="paused">暂停</option><option value="withdrawn">退出</option></select><button class="remove-button" @click="removePlayer(player.id)" aria-label="删除球员">×</button></div>
-            <div class="add-player"><input v-model="newPlayerName" placeholder="添加球员姓名" @keyup.enter="addPlayer" /><select v-model="newPlayerLevel"><option value="H">高</option><option value="M">中</option><option value="X">次中</option><option value="L">低</option></select><button class="small-button" @click="addPlayer">添加</button></div><div class="roster-tools"><span>可保存为下次创建比赛的默认名单</span><button id="save-default-roster" class="roster-save-button" @click="saveDefaultRoster">保存为默认名单</button></div>
+            <div class="add-player"><input v-model="newPlayerName" placeholder="添加球员姓名" @keyup.enter="addPlayer" /><select v-model="newPlayerLevel"><option value="H">高</option><option value="G">次高</option><option value="M">中</option><option value="X">次中</option><option value="L">低</option></select><button class="small-button" @click="addPlayer">添加</button></div><div class="roster-tools"><span>可保存为下次创建比赛的默认名单</span><button id="save-default-roster" class="roster-save-button" @click="saveDefaultRoster">保存为默认名单</button></div>
           </div>
           <div class="admin-panel">
             <div class="panel-heading"><h4>赛程控制</h4><span>默认 180 分钟</span></div>
@@ -299,7 +299,7 @@ export default {
     openAdmin() { if (!this.isCreator) return; this.screen = 'admin'; this.adminUnlocked = true; this.adminError = '' },
     returnToMatch() { this.screen = 'match'; this.adminUnlocked = false; this.adminPassword = '' },
     unlockAdmin() { if (this.adminPassword !== '8888') { this.adminError = '密码不正确'; return } this.adminUnlocked = true; this.adminError = ''; this.showToast('管理员模式已开启') },
-    levelName(level) { return { H: '高', M: '中', X: '次中', L: '低' }[level] },
+    levelName(level) { return { H: '高', G: '次高', M: '中', X: '次中', L: '低' }[level] },
     avatarColor(index) { return ['#238B68', '#F29F58', '#4E83D7', '#8B72D9', '#D47596'][Number(index) % 5] },
     addPlayer() {
       const name = this.newPlayerName.trim()

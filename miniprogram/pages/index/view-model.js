@@ -1,5 +1,5 @@
-const LEVELS = ['H', 'M', 'X', 'L']
-const LEVEL_NAMES = { H: '高', M: '中', X: '次中', L: '低' }
+const LEVEL_NAMES = { H: '高', G: '次高', M: '中', X: '次中', L: '低' }
+const LEVELS = Object.keys(LEVEL_NAMES)
 
 function filterRounds(rounds, filter, playerId = '') {
   return rounds.filter(round => (filter === 'all' || round.status === filter) &&
@@ -70,4 +70,4 @@ function decorateMatch(snapshot) {
   }
 }
 
-module.exports = { decorateMatch, decoratePlayers, filterRounds }
+module.exports = { LEVELS, LEVEL_NAMES, decorateMatch, decoratePlayers, filterRounds }

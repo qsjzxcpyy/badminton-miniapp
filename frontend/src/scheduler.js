@@ -1,5 +1,5 @@
 // One scheduler for the web preview and the packaged WeChat cloud function.
-const LEVEL_WEIGHT = { H: 3, M: 2, X: 1.5, L: 1 }
+const LEVEL_WEIGHT = { H: 3, G: 2.5, M: 2, X: 1.5, L: 1 }
 
 function combinations(items, size) {
   const result = []
@@ -18,6 +18,8 @@ export function isLegalGroup(ids, players) {
   const levels = ids.map(id => players.find(p => p.id === id)?.level)
   if (levels.some(level => LEVEL_WEIGHT[level] === undefined)) return false
   if (levels.includes('H') && (levels.includes('X') || levels.includes('L'))) return false
+  // Mirror H/X across M: a 1.5-point G/L gap also needs the fallback pool.
+  if (levels.includes('G') && levels.includes('L')) return false
   if (levels.filter(l => l === 'H').length === 1 && levels.filter(l => l === 'M').length === 3) return false
   return !(levels.filter(l => l === 'M').length === 1 && levels.filter(l => l === 'L').length === 3)
 }
@@ -75,7 +77,7 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   const n = players.length
   if (n < 4 || !Number.isInteger(roundCount) || roundCount <= 0) return []
   if (new Set(players.map(p => p.id)).size !== n || players.some(p => LEVEL_WEIGHT[p.level] === undefined)) {
-    throw new Error('球员 ID 必须唯一，等级必须为高、中、次中或低')
+    throw new Error('球员 ID 必须唯一，等级必须为高、次高、中、次中或低')
   }
   const balancedSix = n === 6 && players.filter(p => p.level === 'H').length === 1
     && players.filter(p => p.level === 'M').length === 3 && players.filter(p => p.level === 'L').length === 2
@@ -180,9 +182,22 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     return bounds
   }
 
-  function teamChoice(group, state) {
+  function teamChoice(group, state, fourTiers) {
     let chosen, best = Infinity
+    // The same four may have to return. Alternate balanced pairings even
+    // across a replan, without treating reversed court sides as a change.
+    let lastFixture
+    if (fourTiers && group.splits.length === 2 && state.quartets[group.index]) {
+      lastFixture = group.lastFixture
+      for (let i = state.rounds.length - 1; i >= 0; i--) {
+        if (state.rounds[i].every(id => group.set.has(id))) {
+          lastFixture = fixtureKey(state.rounds[i])
+          break
+        }
+      }
+    }
     for (const split of group.splits) {
+      if (lastFixture && fixtureKey(split) === lastFixture) continue
       const partnerCounts = [state.partners[pairIndex(split[0],split[1])], state.partners[pairIndex(split[2],split[3])]]
       let highMiddle = 0
       for (const [a,b] of [[split[0],split[1]], [split[2],split[3]]]) {
@@ -190,7 +205,7 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
       }
       const opponents = split.slice(0,2).reduce((sum,a) => sum + split.slice(2).reduce((s,b) => s + state.opponents[pairIndex(a,b)], 0), 0)
       const cost = partnerCounts.reduce((sum, count) => sum + count * 4, 0) + highMiddle + opponents * 0.25
-        + (state.fixtures.get(fixtureKey(split)) || 0) * 8 + random() * teamJitter
+        + (state.fixtures.get(fixtureKey(split)) || 0) * (fourTiers ? 20 : 8) + random() * teamJitter
       if (cost < best) { best = cost; chosen = split }
     }
     return { split: chosen, cost: best }
@@ -199,13 +214,15 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   const extensionMemo = new Map()
   // Bounded estimate of continuation flexibility, not a count of proven
   // solutions: an exhausted branch contributes one uncertain possibility.
-  function extensionScore(state, recent) {
-    const cyclic = n === 8 && recent.length === 4
-    const horizon = cyclic ? 10 : 5
+  function extensionScore(state, recent, fourTiers) {
+    // For the four-tier rotation, check two balanced five-round additions
+    // with one overlap and close teams, not a return to identical rest masks.
+    const cyclic = !fourTiers && n === 8 && recent.length === 4
+    const horizon = cyclic || fourTiers ? 10 : 5
     const total = initialTotal + (roundCount + horizon) * 4
     const floor = Math.floor(total / n), ceiling = Math.ceil(total / n)
     const masks = indices.map(i => recent.reduce((mask, set) => (mask << 1) | Number(set.has(i)), 0))
-    const goalKey = cyclic ? [state.counts.map(c => c - floor), masks].join(';') : ''
+    const goalKey = cyclic ? [state.counts.map(c => c - floor), masks].join(';') : fourTiers ? 'fourTiers' : ''
     let nodes = 0
     function visit(counts, streaks, rests, lastRuns, recoveries, masks, previous, remaining) {
       if (!remaining) return Number(cyclic
@@ -216,7 +233,7 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
       if (++nodes > 500) return 1
       const key = [goalKey, remaining, counts.map(c => c - floor), streaks, rests, lastRuns, recoveries, masks].join(';')
       if (extensionMemo.has(key)) return extensionMemo.get(key)
-      if (cyclic && remaining === 5) {
+      if (horizon === 10 && remaining === 5) {
         const midpoint = initialTotal + (roundCount + 5) * 4
         if (counts.some(c => c < Math.floor(midpoint / n) || c > Math.ceil(midpoint / n))) { extensionMemo.set(key, 0); return 0 }
       }
@@ -231,7 +248,8 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
       if (minimum > total || maximum < total) { extensionMemo.set(key, 0); return 0 }
       let choices = 0
       for (const group of groups) {
-        if (group.ids.filter(i => previous.has(i)).length > 2) continue
+        if (fourTiers && group.gap > 0.5) continue
+        if (group.ids.filter(i => previous.has(i)).length > (fourTiers ? 1 : 2)) continue
         const nextCounts = [], nextStreaks = [], nextRests = [], nextRuns = [], nextRecoveries = [], nextMasks = []
         let valid = true
         for (const i of indices) {
@@ -244,6 +262,7 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
           nextRecoveries.push(playing ? Number(streak >= 2) * 2 : Math.max(0, recoveries[i] - 1))
         }
         if (valid) choices += visit(nextCounts, nextStreaks, nextRests, nextRuns, nextRecoveries, nextMasks, group.set, remaining - 1)
+        if (fourTiers && choices) break
         if (choices >= 8) { extensionMemo.set(key, 8); return 8 }
       }
       extensionMemo.set(key, choices)
@@ -258,6 +277,7 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     // round per required appearance. Reject impossible budgets before DFS.
     if (fallbackBudget < Infinity && indices.some(i => lower[i] - initial.counts[i] > fallbackBudget
       && !pool.some(group => group.legal && group.set.has(i)))) return false
+    const fourTiers = rotation?.fourTiers
     const recent = [...initialRecent]
     const state = {
       ...initial,
@@ -271,8 +291,9 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     let nodes = 0
     function visit(step) {
       if (step === roundCount) {
+        if (rotation?.preferBands && !rotation.preferBands.some(g => state.quartets[g.index])) return false
         if (!state.counts.every((count,i) => count >= lower[i] && count <= upper[i])) return false
-        if (rotation) {
+        if (rotation && !fourTiers) {
           const loads = rotation.members.map(i => state.highGames[i])
           const mean = loads.reduce((sum,c) => sum+c,0) / loads.length
           if (loads.reduce((sum,c) => sum+(c-mean)**2,0) / loads.length > rotation.variance) return false
@@ -285,7 +306,7 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
         if (rolling && Math.max(...state.counts) - Math.min(...state.counts) <= 1) {
           // Do not finish a balanced plan in a cooldown that makes the next
           // ordinary five-round extension necessarily unbalanced.
-          state.extensionScore = extensionScore(state, recent)
+          state.extensionScore = extensionScore(state, recent, fourTiers && rotation.overlap === 1)
           if (!state.extensionScore) return false
         }
         return state
@@ -293,7 +314,10 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
       if (++nodes > nodeLimit) return false
       const remaining = roundCount - step - 1
       const scored = []
-      for (const group of pool) {
+      // When a manual first game is fixed, its complement may exceed the
+      // usual half-point gap. Only game two may need that forced quartet.
+      const fixedOpening = fourTiers && previousRounds.length === 1 && initial.previous.size === 4 && step === 0
+      for (const group of fixedOpening ? groups : pool) {
         if (rotation && step === 0 && rotation.opening !== undefined && group.index !== rotation.opening) continue
         if (state.fallbackCount + Number(!group.legal) > fallbackBudget) continue
         if (rotation && group.ids.some(i => state.personalGroups[i].length >= 2 && state.personalGroups[i].at(-1) === group.ids.join(',') && state.personalGroups[i].at(-2) === group.ids.join(','))) continue
@@ -329,10 +353,15 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
         }
         if (!valid || capacity < remaining * 4 || demand > remaining * 4) continue
         if (n >= 6 && overlap > 2) continue
-        if (rotation && (overlap > rotation.overlap || state.doubles.reduce((sum,c) => sum+c,0) + overlap > rotation.doubles)) continue
+        if (rotation && overlap > rotation.overlap) continue
+        if (fourTiers) {
+          const game = previousRounds.length + step + 1
+          if (game === 2 && overlap) continue
+          if (rotation.starts && overlap !== Number(game >= rotation.starts[game % 2])) continue
+        } else if (rotation && state.doubles.reduce((sum,c) => sum+c,0) + overlap > rotation.doubles) continue
         if (n >= 8 && step === 1 && !previousRounds.length && overlap !== 0) continue
         if (bounds.some(({subset,max}) => subset.reduce((sum,i) => sum + Math.max(0, lower[i] - state.counts[i] - Number(group.set.has(i))), 0) > max * remaining)) continue
-        const team = teamChoice(group, state)
+        const team = teamChoice(group, state, fourTiers)
         // Count a player's own appearances, ignoring rests and team sides.
         // Whole-event coverage alone permits the same quartet at 1, 3, 5.
         const personalKey = group.ids.join(',')
@@ -344,10 +373,12 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
           ? rotation.members.filter(i => group.set.has(i)).reduce((sum, i) => sum + state.highGames[i] * 4, 0) : 0
         const cost = pace * 5 + restCost * 2 + doubleCost * 1.5 + overlap * 2 + fatigueCost * 6
           + state.quartets[group.index] * 12 + group.pairs.reduce((sum,pair) => sum + state.coPlayers[pair], 0) * 0.25
-          + team.cost + personalRepeat + exposureCost + (group.legal ? 0 : 12) + group.gap * 3 + random() * (diversify ? Math.max(24, groupJitter) : groupJitter)
+          + team.cost + personalRepeat + exposureCost + (group.legal ? 0 : 12) + group.gap * (fourTiers ? 33 : 3)
+          + random() * (diversify ? Math.max(fourTiers ? 40 : 24, groupJitter) : groupJitter)
         scored.push({ group, split: team.split, cost, restCost })
       }
-      scored.sort((a,b) => (prioritizeRest ? a.restCost - b.restCost : 0) || a.cost - b.cost)
+      scored.sort((a,b) => (fourTiers && !rotation.explore ? a.group.band - b.group.band : 0)
+        || (prioritizeRest ? a.restCost - b.restCost : 0) || a.cost - b.cost)
       for (const { group, split } of scored) {
         const streaks = [...state.streaks], rests = [...state.rests], lastRuns = [...state.lastRuns], recoveries = [...state.recoveries], previous = state.previous
         for (const i of indices) {
@@ -415,6 +446,73 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   const compareQuality = (a, b) => rolling ? compare(
     [a[0], a[1], Math.max(0, a[4] - 2), a[0] === 0 ? a[12] : 0, ...a.slice(2,5), a[11], ...a.slice(5,11)],
     [b[0], b[1], Math.max(0, b[4] - 2), b[0] === 0 ? b[12] : 0, ...b.slice(2,5), b[11], ...b.slice(5,11)]) : compare(a.slice(0,12), b.slice(0,12))
+
+  const toRounds = rounds => rounds.map(split => ({ p1: players[split[0]].id, p2: players[split[1]].id, p3: players[split[2]].id, p4: players[split[3]].id }))
+  // With HHGGMMLL, strict play leaves both L players exactly one quartet
+  // (MMLL). Allow close cross-tier games only here, not in isLegalGroup.
+  if (n === 8 && ['H', 'G', 'M', 'L'].every(level => players.filter(p => p.level === level).length === 2)) {
+    // Remember the last actual pairing of each retained quartet.
+    for (const round of previousRounds) {
+      const split = [round.p1,round.p2,round.p3,round.p4].map(id => indexFor.get(id))
+      const group = groups[groupForKey.get([...split].sort((a,b) => a-b).join(','))]
+      if (group) group.lastFixture = fixtureKey(split)
+    }
+    // Classify the four people, independently of their best team split.
+    // A single M can fill a G slot or a single G can fill an M slot.
+    // Two substitutes are worse; H and L together is the last resort.
+    for (const group of groups) {
+      const levels = group.ids.map(i => players[i].level)
+      const high = levels.includes('H'), low = levels.includes('L')
+      group.band = high && low ? 3 : high ? levels.filter(l => l === 'M').length
+        : low ? levels.filter(l => l === 'G').length : 0
+    }
+    const pool = groups.filter(g => g.gap <= 0.5)
+    const openers = pool.filter(g => g.band === 0 && g.ids.some(i => ['H', 'L'].includes(players[i].level)))
+    const bounds = capacityBounds(pool)
+    const members = indices.filter(i => players[i].level === 'M')
+    const total = previousRounds.length + roundCount
+    const cap = total <= 15 ? 2 : Math.max(...initial.doubles) + Math.ceil(roundCount / n)
+    const caps = initial.doubles.map(count => Math.max(count, cap))
+    // With two rounds of recovery, a substitution can propagate through
+    // every other game. Try changing only one parity before changing both.
+    const starts = [[Infinity,5], [4,Infinity], [Infinity,3], [6,Infinity], [4,15], [14,5], [4,13], [12,5]]
+    // Exhaust nearby options before allowing two substitutes or H with L.
+    // Only a fixed first game can force a wider complement in game two.
+    const wideStarts = [...starts.slice(0,4), [4,5], [6,3], [4,7], [8,3], [4,9], [8,5]]
+    const passes = [[1,1,starts.length * 2], [2,1,starts.length * 2], [3,1,wideStarts.length + 8], [3,2,8]]
+    if (roundCount <= 4) passes.unshift([0,1,4])
+    for (const [band, overlap, attempts] of passes) {
+      let selected, bestRank
+      const candidates = pool.filter(g => g.band <= band)
+      const limits = band === 3 ? bounds : capacityBounds(candidates)
+      if (!limits) continue
+      for (let i = 0; i < attempts; i++) {
+        const rotation = { fourTiers: true, members, overlap, explore: band === 1 && i % 2 === 1 }
+        // A retained cross-tier opening may need earlier swaps to get
+        // back to close groups. Keep some free attempts for unusual history.
+        if (band === 3 && overlap === 1 && total === 15 && continuation && i < wideStarts.length) rotation.starts = wideStarts[i]
+        if (band > 0 && band < 3 && total === 15 && previousRounds.length <= 2) {
+          if (!continuation) rotation.opening = openers[Math.floor(i / starts.length)].index
+          // Start with two balanced games per band, then vary the incoming
+          // substitutes. Also try one free changeover for a retained opener.
+          if (!continuation && band === 1 && i % starts.length < starts.length / 2) rotation.starts = starts[0]
+          else if (!continuation || i !== starts.length - 1) rotation.starts = starts[i % starts.length]
+          if (continuation && i >= starts.length) rotation.preferBands = openers
+        }
+        const state = attempt(candidates, limits, 250, false, false, Infinity, caps, true, rotation)
+        if (!state) continue
+        const [, , peak, repeats, spread, , missingPairs, doubles, gap, pairCost] = quality(state)
+        const distinct = state.quartets.filter(Boolean).length
+        const counts = [0,0,0,0]
+        for (const group of groups) counts[group.band] += state.quartets[group.index]
+        const rank = [counts[3], -counts[0], counts[2], repeats, -distinct, peak,
+          spread, doubles, missingPairs, gap, pairCost, random()]
+        if (!selected || compare(rank, bestRank) < 0) { selected = state; bestRank = rank }
+      }
+      if (selected) return toRounds(selected.rounds)
+    }
+    // If even the relaxed rotation cannot fit, fall through to normal search.
+  }
 
   let best, bestCost
   const continuations = []
@@ -689,5 +787,5 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     permute([], indices)
     finalRounds = refined.rounds
   }
-  return finalRounds.map(split => ({ p1: players[split[0]].id, p2: players[split[1]].id, p3: players[split[2]].id, p4: players[split[3]].id }))
+  return toRounds(finalRounds)
 }

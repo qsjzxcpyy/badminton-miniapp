@@ -12,8 +12,8 @@ test('the new player picker displays the existing middle-level default', () => {
     require: request => require(path.resolve(directory, request))
   })
   assert.equal(page.data.newPlayerLevel, 'M')
-  assert.equal(page.data.newPlayerLevelIndex, 1)
-  assert.equal(page.data.newPlayerLevelLabel, page.data.levels[1])
+  assert.equal(page.data.newPlayerLevelIndex, 2)
+  assert.equal(page.data.newPlayerLevelLabel, page.data.levels[2])
 })
 
 function loadPage(wx = {}) {
@@ -29,9 +29,9 @@ function loadPage(wx = {}) {
 
 test('changing the new-player level synchronizes the stored value, picker index and label', () => {
   const page = loadPage()
-  page.changeNewLevel({ detail: { value: '3' } })
+  page.changeNewLevel({ detail: { value: '4' } })
   assert.equal(page.data.newPlayerLevel, 'L')
-  assert.equal(page.data.newPlayerLevelIndex, 3)
+  assert.equal(page.data.newPlayerLevelIndex, 4)
   assert.equal(page.data.newPlayerLevelLabel, '低')
 })
 
@@ -53,6 +53,23 @@ test('changing a roster level synchronizes both lists immediately and saves the 
   assert.equal(saved[0].level, 'H')
 })
 
+
+test('all five levels round-trip through both pickers and the saved roster', async () => {
+  const { page, stored } = cloudPage('HHMMMMML')
+  const names = ['高', '次高', '中', '次中', '低']
+  assert.deepEqual(Array.from(page.data.levels), names)
+  for (const [i, level] of [...'HGMXL'].entries()) {
+    const detail = { value: String(i) }
+    page.changeNewLevel({ detail })
+    assert.equal(page.data.newPlayerLevel, level)
+    assert.equal(page.data.newPlayerLevelIndex, i)
+    assert.equal(page.data.newPlayerLevelLabel, names[i])
+    await page.changePlayer({ currentTarget: { dataset: { id: 1, field: 'level' } }, detail })
+    assert.equal(stored.players[0].level, level)
+    assert.equal(page.data.adminPlayers[0].levelIndex, i)
+    assert.equal(page.data.adminPlayers[0].levelLabel, names[i])
+  }
+})
 
 function deferred() {
   let resolve, reject
@@ -102,7 +119,7 @@ test('generation waits for a delayed level save and uses the saved roster and re
   const gate = deferred()
   saveGates.push(gate)
   t.after(async () => { gate.resolve(); await flush() })
-  const save = page.changePlayer({ currentTarget: { dataset: { id: 7, field: 'level' } }, detail: { value: '3' } })
+  const save = page.changePlayer({ currentTarget: { dataset: { id: 7, field: 'level' } }, detail: { value: '4' } })
   const generation = page.generateSchedule()
   await flush()
   assert.equal(stored.rounds.length, 0, 'generation must not run while the chosen level is unsaved')
@@ -441,7 +458,7 @@ test('restart waits for a roster save and suppresses duplicate restart, generati
   const { page, requests, saveGates, stored } = restartPage()
   const gate = deferred()
   saveGates.push(gate)
-  const save = page.changePlayer({ currentTarget: { dataset: { id: 7, field: 'level' } }, detail: { value: '3' } })
+  const save = page.changePlayer({ currentTarget: { dataset: { id: 7, field: 'level' } }, detail: { value: '4' } })
   const restart = page.restartMatch()
   await flush()
   await page.restartMatch(); await page.generateSchedule(); await page.extendSchedule()

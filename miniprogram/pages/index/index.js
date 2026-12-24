@@ -1,6 +1,5 @@
 const config = require('../../config')
-const LEVELS = ['H', 'M', 'X', 'L']
-const { decorateMatch, decoratePlayers, filterRounds } = require('./view-model')
+const { LEVELS, LEVEL_NAMES, decorateMatch, decoratePlayers, filterRounds } = require('./view-model')
 const { friendlyErrorMessage } = require('./error-message')
 const { scheduleEditorData, scheduleEditorMethods } = require('./schedule-editor')
 function scoreBaseline(round) {
@@ -9,7 +8,7 @@ function scoreBaseline(round) {
 }
 Page({
   ...scheduleEditorMethods,
-  data: { ...scheduleEditorData, scoreSaving:false, selectedPlayerId:'', selectedPlayerName:'', schedulePlayers:[], restingPlayers:[], progressPercent:0, remainingCount:0, remainingMinutes:0, isFinished:false, scheduleBusy:false, scheduleAction:'', levels:['高','中','次中','低'], screen:'entry', entryMode:'join', inviteCode:'', createName:'羽毛球友谊赛', createInvite:'', error:'', notice:'', match:null, isCreator:false, currentRound:null, nextRound:null, players:[], adminPlayers:[], rounds:[], filteredRounds:[], playerCount:0, roundCount:0, filteredRoundCount:0, scheduleFilter:'all', rankingRows:[], rankingLeader:null, completedCount:0, ranking:[], score1:'', score2:'', editingRound:null, editScore1:'', editScore2:'', newPlayerName:'', newPlayerLevel:'M', newPlayerLevelIndex:1, newPlayerLevelLabel:'中', pollTimer:null },
+  data: { ...scheduleEditorData, scoreSaving:false, selectedPlayerId:'', selectedPlayerName:'', schedulePlayers:[], restingPlayers:[], progressPercent:0, remainingCount:0, remainingMinutes:0, isFinished:false, scheduleBusy:false, scheduleAction:'', levels:LEVELS.map(level => LEVEL_NAMES[level]), screen:'entry', entryMode:'join', inviteCode:'', createName:'羽毛球友谊赛', createInvite:'', error:'', notice:'', match:null, isCreator:false, currentRound:null, nextRound:null, players:[], adminPlayers:[], rounds:[], filteredRounds:[], playerCount:0, roundCount:0, filteredRoundCount:0, scheduleFilter:'all', rankingRows:[], rankingLeader:null, completedCount:0, ranking:[], score1:'', score2:'', editingRound:null, editScore1:'', editScore2:'', newPlayerName:'', newPlayerLevel:'M', newPlayerLevelIndex:LEVELS.indexOf('M'), newPlayerLevelLabel:LEVEL_NAMES.M, pollTimer:null },
   onLoad(options) { if (options && options.inviteCode) this.setData({ inviteCode:String(options.inviteCode) }) },
   onShow() { if (this.data.match) { this.refresh(); this.startPolling() } },
   onHide() { this.stopPolling(); this.cancelScheduleDrag() },
@@ -325,7 +324,7 @@ Page({
       this.setData({ scheduleBusy:false, scheduleAction:'' })
     }
   },
-  levelName(level) { return ({ H:'高', M:'中', X:'次中', L:'低' })[level] || '' },
+  levelName(level) { return LEVEL_NAMES[level] || '' },
   showError(error) {
     console.error('比赛操作失败', error)
     const text = [error && error.message, error && error.errMsg].join('\n')

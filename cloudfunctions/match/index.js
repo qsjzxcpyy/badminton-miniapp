@@ -6,6 +6,7 @@ const { reorderRounds, updateRoundPlayers } = require('./schedule-edit.js')
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const db = cloud.database()
 const matches = db.collection('matches')
+const LEVELS = ['H', 'G', 'M', 'X', 'L']
 
 function fail(message) { throw new Error(message) }
 function now() { return new Date() }
@@ -64,9 +65,9 @@ exports.main = async (event = {}) => {
     })) : []
     const existingIds = new Set((match.players || []).map(player => player.id))
     if (players.some(player => existingIds.has(player.id) && !player.name)) fail('球员姓名不能为空')
-    if (players.some(player => existingIds.has(player.id) && !['H', 'M', 'X', 'L'].includes(player.level))) fail('球员 ID 必须唯一，等级必须为高、中、次中或低')
+    if (players.some(player => existingIds.has(player.id) && !LEVELS.includes(player.level))) fail('球员 ID 必须唯一，等级必须为高、次高、中、次中或低')
     // Unused new rows may be blank; existing identities require explicit removal.
-    const savedPlayers = players.filter(player => player.name && ['H', 'M', 'X', 'L'].includes(player.level))
+    const savedPlayers = players.filter(player => player.name && LEVELS.includes(player.level))
     if (savedPlayers.some(player => !Number.isFinite(player.id))) fail('球员编号无效')
     await updateWithRevision(match, revisionOf(match), { players: savedPlayers })
     match.players = savedPlayers
@@ -76,7 +77,7 @@ exports.main = async (event = {}) => {
 
   if (action === 'saveDefaultRoster') {
     requireCreator(match, openId)
-    const players = Array.isArray(event.players) ? event.players.map(player => ({ id: player.id, name: String(player.name || '').trim(), level: player.level, status: 'active' })).filter(player => player.name && ['H', 'M', 'X', 'L'].includes(player.level)) : []
+    const players = Array.isArray(event.players) ? event.players.map(player => ({ id: player.id, name: String(player.name || '').trim(), level: player.level, status: 'active' })).filter(player => player.name && LEVELS.includes(player.level)) : []
     const rosterCollection = db.collection('rosters')
     const existing = await rosterCollection.where({ ownerOpenId: openId }).limit(1).get()
     if (existing.data.length) await rosterCollection.doc(existing.data[0]._id).update({ data: { players, updatedAt: now() } })

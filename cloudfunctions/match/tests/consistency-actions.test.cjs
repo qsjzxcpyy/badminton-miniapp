@@ -130,12 +130,23 @@ for (const id of [1, 5]) {
   })
 }
 
+test('upper-middle players survive roster edits, default roster and match creation', async () => {
+  const { call, stored } = harness()
+  const players = [...stored.players, { id: 6, name: 'P6', level: 'G' }]
+  players[0].level = 'G'
+  await call({ action: 'savePlayers', revision: 2, players })
+  assert.deepEqual(stored.players.map(p => p.level), [...'GMMMMG'])
+  await call({ action: 'saveDefaultRoster', players: stored.players })
+  const next = await call({ action: 'createMatch', name: 'Next match', inviteCode: '654321' })
+  assert.deepEqual(Array.from(next.match.players, p => p.level), [...'GMMMMG'])
+})
+
 for (const level of [undefined, null, '', 'invalid']) {
   test(`an existing player's invalid level ${String(level)} rejects the whole roster save`, async () => {
     const { call, stored } = harness()
     const before = structuredClone(stored)
     const players = stored.players.map(p => ({ ...p, level: p.id === 1 ? level : p.level }))
-    await assert.rejects(call({ action: 'savePlayers', revision: 2, players }), /球员 ID 必须唯一，等级必须为高、中、次中或低/)
+    await assert.rejects(call({ action: 'savePlayers', revision: 2, players }), /球员 ID 必须唯一，等级必须为高、次高、中、次中或低/)
     assert.deepEqual(stored, before)
   })
 }
