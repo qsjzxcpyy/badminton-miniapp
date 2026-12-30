@@ -29,6 +29,24 @@ function recoveryViolations(players, rounds, retained = 0, minimumDoubleEnd = 0)
   }
   return violations
 }
+// The six-player exception is checked against actual streaks, including
+// third appearances spanning the boundary of an appended schedule.
+function validStreaks(players, rounds, metrics, retained = 0) {
+  if (metrics.maxStreak <= 2) return true
+  if (metrics.maxStreak > 3 || players.map(p => p.level).sort().join('') !== 'HLLMMM') return false
+  const triples = []
+  for (let i = 2; i < rounds.length; i++) {
+    for (const id of ids(rounds[i])) {
+      if (!ids(rounds[i-1]).includes(id) || !ids(rounds[i-2]).includes(id)) continue
+      if (i >= retained && players.find(p => p.id === id)?.level !== 'L') return false
+      if (triples.some(t => t.i === i || (t.id === id && i - t.i < 15))) return false
+      if (triples.filter(t => i - t.i < 10).length >= 2) return false
+      triples.push({ id, i })
+    }
+  }
+  if (triples.filter(t => t.i < 15).length > 2) return false
+  return !retained || rounds.length - retained > 5 || triples.filter(t => t.i >= retained).length <= 1
+}
 function analyze(players, rounds) {
   const counts = [], doubles = [], partners = {}, opponents = {}, quartets = {}, fixtures = {}
   let maxStreak = 0, maxRest = 0, maxRestAfterDouble = 0, openingOverlap = 0, unbalancedSplits = 0
@@ -101,7 +119,8 @@ if (require.main === module) {
           const errors=[]
           if(rounds.length!==15||rounds.some(r=>new Set(ids(r)).size!==4)) errors.push('invalid rounds')
           if(metrics.spread>1) errors.push('quotas')
-          if(metrics.maxStreak>2) errors.push('streak')
+          if(!validStreaks(players,rounds,metrics)) errors.push('streak')
+          if(levels==='HMMMLL' && Math.max(...metrics.middleHighAppearances)-Math.min(...metrics.middleHighAppearances)>1) errors.push('high opponents')
           if(metrics.maxRest>(n<8?2:3)) errors.push('rest')
           if(metrics.maxRestAfterDouble>2) errors.push('rest after double')
           if(rounds.some((r,i)=>i>0&&ids(r).filter(id=>ids(rounds[i-1]).includes(id)).length>2)) errors.push('overlap')
@@ -130,4 +149,4 @@ if (require.main === module) {
   console.log(JSON.stringify({distributions:report.distributions,cases:report.cases,failures:report.failures.length,worst:report.worst,report:output}))
   if(report.failures.length) process.exitCode=1
 }
-module.exports={ analyze,rng,ids,rollingViolations,recoveryViolations }
+module.exports={ analyze,rng,ids,rollingViolations,recoveryViolations,validStreaks }

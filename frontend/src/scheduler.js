@@ -149,6 +149,104 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   const smallRosterBoundary = previousRounds.length >= 4 && oldRosterSize < 8
   initial.recoveries = indices.map(i => rolling && !smallRosterBoundary
     ? initial.streaks[i] >= 2 ? 2 : initial.rests[i] === 1 && initial.lastRuns[i] >= 2 ? 1 : 0 : 0)
+  const continuation = previousRounds.length > 0
+  const teamJitter = continuation ? 8 : 0.2
+  const toRounds = rounds => rounds.map(split => ({ p1: players[split[0]].id, p2: players[split[1]].id, p3: players[split[2]].id, p4: players[split[3]].id }))
+
+  // At exactly HMMMLL, all equal-strength games contain two middles.
+  // A strict two-game streak limit forces the same six players to appear
+  // twice per three games, locking the three quartets and the 5/5/10 split.
+  // Search the nine balanced quartets with a small budget for changing cycle.
+  function rotateSix() {
+    const high = indices.find(i => players[i].level === 'H')
+    const middle = indices.filter(i => players[i].level === 'M')
+    const pool = groups.filter(g => g.gap === 0)
+    const fixed = previousRounds.length, total = fixed + roundCount
+    const min = Math.floor(total * 4 / n), max = Math.ceil(total * 4 / n)
+    const exposure = middle.map(i => initial.opponents[pairIndex(i, high)])
+    const counts = [...initial.counts], doubles = [...initial.doubles]
+    const quartets = [...initial.quartets], path = [], triples = []
+    const history = []
+    // Changed rosters or incompatible manual lineups use the original search.
+    for (const round of previousRounds) {
+      const split = [round.p1,round.p2,round.p3,round.p4].map(id => indexFor.get(id))
+      const group = groups[groupForKey.get([...split].sort((a,b) => a-b).join(','))]
+      if (!group || group.gap || !group.splits.some(s => fixtureKey(s) === fixtureKey(split))) return
+      history.push(group)
+    }
+    for (let i = Math.max(2, fixed - 14); i < fixed; i++) {
+      for (const p of history[i].ids) {
+        if (history[i-1].set.has(p) && history[i-2].set.has(p)) triples.push({ p, i })
+      }
+    }
+    // Count retained triples too. A five-game addition can introduce at most
+    // one more. The same player cannot get another within fifteen games.
+    const cap = total === 15 ? 2 : triples.length + (roundCount <= 5 ? 1 : 2)
+    function countOpponents(group, totals, delta) {
+      if (group.set.has(high)) middle.forEach((p,j) => { if (group.set.has(p)) totals[j] += delta })
+    }
+    // Break ties by projecting a five-game addition with the last rest
+    // cycle unchanged. It needs no extra triples from either low player.
+    function nextSpread() {
+      if (total !== 15) return 0
+      const cycle = history.concat(path).slice(-3)
+      const projected = [...exposure]
+      for (let i = 0; i < 5; i++) countOpponents(cycle[i % 3], projected, 1)
+      return Math.max(...projected) - Math.min(...projected)
+    }
+    let bestPlan, bestRank
+    function search(i, streaks, previous) {
+      if (i === total) {
+        if (Math.max(...doubles) - Math.min(...doubles) > 1) return
+        const spread = Math.max(...exposure) - Math.min(...exposure)
+        const rank = [Math.max(0, spread - 1), triples.length,
+          nextSpread(), Math.max(...quartets),
+          quartets.reduce((sum,c) => sum + c*c, 0), random()]
+        if (!bestPlan || compare(rank, bestRank) < 0) { bestPlan = path.slice(); bestRank = rank }
+        return
+      }
+      for (const group of pool) {
+        // Exactly two carry over, so both resting players always return.
+        if (group.ids.filter(p => previous.has(p)).length > 2) continue
+        if (indices.some(p => {
+          const count = counts[p] + Number(group.set.has(p))
+          return count > max || count + total - i - 1 < min
+        })) continue
+        const next = indices.map(p => group.set.has(p) ? streaks[p] + 1 : 0)
+        // Only low players may take a third game, including across history.
+        if (next.some((run,p) => run > (players[p].level === 'L' ? 3 : 2))) continue
+        const third = next.indexOf(3)
+        if (third >= 0) {
+          if (next.lastIndexOf(3) !== third || triples.length >= cap) continue
+          if (triples.length >= 2 && i - triples[triples.length-2].i < 10) continue
+          if (triples.some(t => t.p === third && i - t.i < 15)) continue
+          triples.push({ p: third, i })
+        }
+        for (const p of group.ids) { counts[p]++; if (streaks[p]) doubles[p]++ }
+        countOpponents(group, exposure, 1)
+        quartets[group.index]++
+        path.push(group)
+        search(i + 1, next, group.set)
+        path.pop()
+        quartets[group.index]--
+        countOpponents(group, exposure, -1)
+        for (const p of group.ids) { counts[p]--; if (streaks[p]) doubles[p]-- }
+        if (third >= 0) triples.pop()
+      }
+    }
+    search(fixed, initial.streaks, initial.previous)
+    return bestPlan
+  }
+
+  if (balancedSix && roundCount <= 15 && previousRounds.length + roundCount >= 15) {
+    const plan = rotateSix()
+    if (plan) return toRounds(plan.map(group => {
+      const { split } = teamChoice(group, initial)
+      record(initial, split, group, 1)
+      return split
+    }))
+  }
+
   const participationMemo = new Map()
   const participation = indices.map(i => participationBounds(roundCount, initial.streaks[i], initial.rests[i],
     initial.lastRuns[i], limit, restLimit, participationMemo, rolling ? recentMasks[i] : 0, rolling ? initialRecent.length : 0, rolling, initial.recoveries[i]))
@@ -162,8 +260,6 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
   const fallback = balancedSix ? groups.filter(g => g.gap === 0) : groups
   // Short continuations need exploration among similarly scored candidates;
   // sub-unit jitter cannot cross the historical partner/quartet penalties.
-  const continuation = previousRounds.length > 0
-  const teamJitter = continuation ? 8 : 0.2
   const groupJitter = continuation ? 48 : 0.5
 
   // Necessary subset capacity bounds reject impossible strict-level quotas
@@ -447,7 +543,6 @@ export function buildSchedule({ players, roundCount, random = Math.random, previ
     [a[0], a[1], Math.max(0, a[4] - 2), a[0] === 0 ? a[12] : 0, ...a.slice(2,5), a[11], ...a.slice(5,11)],
     [b[0], b[1], Math.max(0, b[4] - 2), b[0] === 0 ? b[12] : 0, ...b.slice(2,5), b[11], ...b.slice(5,11)]) : compare(a.slice(0,12), b.slice(0,12))
 
-  const toRounds = rounds => rounds.map(split => ({ p1: players[split[0]].id, p2: players[split[1]].id, p3: players[split[2]].id, p4: players[split[3]].id }))
   // With HHGGMMLL, strict play leaves both L players exactly one quartet
   // (MMLL). Allow close cross-tier games only here, not in isLegalGroup.
   if (n === 8 && ['H', 'G', 'M', 'L'].every(level => players.filter(p => p.level === level).length === 2)) {

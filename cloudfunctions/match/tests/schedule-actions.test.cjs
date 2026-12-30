@@ -70,7 +70,18 @@ for (const action of ['restartMatch', 'generateSchedule', 'extendSchedule']) {
       }
       if (action !== 'restartMatch') assert.deepEqual(structuredClone(stored.rounds.slice(0, action === 'extendSchedule' ? 15 : 1)), before.slice(0, action === 'extendSchedule' ? 15 : 1))
       const report = analyze(stored.players, stored.rounds)
-      assert.ok(report.spread <= 1 && report.maxStreak <= 2 && report.maxRest <= 2)
+      assert.ok(report.spread <= 1 && report.maxStreak <= 3 && report.maxRest <= 2)
+      assert.ok(report.doubleSpread <= (action === 'extendSchedule' ? 2 : 1))
+      for (const player of stored.players) {
+        let run = 0
+        for (const r of stored.rounds) {
+          run = [r.p1,r.p2,r.p3,r.p4].includes(player.id) ? run + 1 : 0
+          assert.ok(run <= (player.level === 'L' ? 3 : 2))
+        }
+      }
+      const versus = report.middleHighAppearances.sort((a,b) => a-b)
+      if (action === 'extendSchedule') assert.ok(versus[2] - versus[0] <= 1)
+      else assert.deepEqual(versus, [6,7,7])
       assert.equal(stored.rounds.filter(r => r.status === 'active').length, 1)
     }
   })

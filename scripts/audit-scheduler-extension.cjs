@@ -1,7 +1,7 @@
 const fs = require('node:fs')
 const { performance } = require('node:perf_hooks')
 const { buildSchedule } = require('../cloudfunctions/match/scheduler.cjs')
-const { analyze, rng, ids, rollingViolations, recoveryViolations } = require('./audit-scheduler.cjs')
+const { analyze, rng, ids, rollingViolations, recoveryViolations, validStreaks } = require('./audit-scheduler.cjs')
 const fixtures = require('../tests/fixtures/extension-history.cjs')
 const minimumSize = Math.max(6, Number(process.argv[4]) || 6)
 const report = { generatedAt:new Date().toISOString(), seedCount:Number(process.argv[2])||2,minimumSize,distributions:0,cases:0,failures:[],diversity:[],bySize:{},maxTimeMs:0 }
@@ -26,7 +26,7 @@ for(let n=minimumSize;n<=9;n++) {
           if(added.length!==5||JSON.stringify(history)!==before) errors.push('length/history')
           if(added.some(r=>new Set(ids(r)).size!==4)) errors.push('players')
           if(metrics.spread>1) errors.push('quotas')
-          if(metrics.maxStreak>2) errors.push('streak')
+          if(!validStreaks(players,full,metrics,history.length)) errors.push('streak')
           if(metrics.maxRest>(n<8?2:3)) errors.push('rest')
           if(metrics.maxRestAfterDouble>2) errors.push('rest after double')
           if(metrics.unbalancedSplits) errors.push('team balance')

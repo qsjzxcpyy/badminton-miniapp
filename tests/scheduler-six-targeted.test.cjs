@@ -57,14 +57,15 @@ test('an incompatible retained cycle cannot force another forbidden six-player g
 
 function checkPhysical(players, rounds) {
   players = players.filter(p => p.status !== 'withdrawn')
-  const counts = [], doubles = []
+  const counts = [], doubles = [], triples = []
   for (const player of players) {
     let streak = 0, rest = 0, count = 0, double = 0
-    for (const round of rounds) {
+    for (const [game, round] of rounds.entries()) {
       const playing = ids(round).includes(player.id)
       if (playing) { count++; double += Number(streak > 0); streak++; rest = 0 }
       else { streak = 0; rest++ }
-      assert.ok(streak <= 2, `${player.name}: three consecutive games`)
+      assert.ok(streak <= (player.level === 'L' ? 3 : 2), `${player.name}: unexpected ${streak}-game streak`)
+      if (streak === 3) triples.push({ id: player.id, game })
       assert.ok(rest <= 2, `${player.name}: three consecutive rests`)
     }
     counts.push(count); doubles.push(double)
@@ -84,7 +85,13 @@ function checkPhysical(players, rounds) {
     assert.ok(ids(rounds[j]).filter(id => ids(rounds[j - 1]).includes(id)).length <= 2)
   }
   assert.ok(Math.max(...counts) - Math.min(...counts) <= 1)
-  return { counts, doubles, cap: Math.max(...doubles), spread: Math.max(...doubles) - Math.min(...doubles) }
+  if (rounds.length === 15) assert.ok(triples.length <= 2)
+  for (const t of triples) {
+    assert.equal(triples.filter(x => x.game === t.game).length, 1)
+    assert.equal(triples.filter(x => x.id === t.id && Math.abs(x.game - t.game) < 15).length, 1)
+    if (t.game + 1 < rounds.length) assert.ok(!ids(rounds[t.game + 1]).includes(t.id))
+  }
+  return { counts, doubles, triples, cap: Math.max(...doubles), spread: Math.max(...doubles) - Math.min(...doubles) }
 }
 
 for (const levels of ['HMMMLL', 'MLMHLM', 'LLMMMH']) test(`six players keep balanced teams and workload ahead of opponent diversity: ${levels}`, async () => {
@@ -95,12 +102,13 @@ for (const levels of ['HMMMLL', 'MLMHLM', 'LLMMMH']) test(`six players keep bala
   for (let seed = 1; seed <= 24; seed++) {
     const rounds = buildSchedule({ players, roundCount: 15, random: rng(seed) })
     const loads = exposure(players, rounds)
-    // Under zero strength gap and no three consecutive games, a fresh
-    // six-player attendance cycle cannot rotate this fixed opponent away.
-    assert.deepEqual(loads.map(p => p.versus).sort((a, b) => a - b), [5, 5, 10])
+    // Ten HL vs MM games provide twenty opponent slots for three middles.
+    assert.deepEqual(loads.map(p => p.versus).sort((a, b) => a - b), [6, 7, 7])
     assert.ok(loads.every(p => p.partners === 0), 'H/M partnerships must not bypass balanced teams')
     const physical = checkPhysical(players, rounds)
     assert.deepEqual(physical.counts, [10, 10, 10, 10, 10, 10])
+    assert.equal(physical.triples.length, 2)
+    assert.deepEqual(physical.triples.map(t => t.id).sort(), players.filter(p => p.level === 'L').map(p => p.id).sort())
     assert.ok(physical.cap <= 5 && physical.spread <= 1)
     assert.ok(physical.doubles.reduce((sum, count) => sum + count, 0) <= 28)
     plans.add(JSON.stringify(rounds))
@@ -126,11 +134,29 @@ test('legacy suffix rebuilds preserve per-ID quotas and physical caps across the
     const added = buildSchedule({ players, previousRounds, roundCount:15-retained, random:rng(seed) })
     assert.deepEqual(previousRounds, before)
     assert.equal(added.length, 15-retained)
-    const physical = checkPhysical(players, previousRounds.concat(added))
+    const all = previousRounds.concat(added)
+    const physical = checkPhysical(players, all)
+    const versus = exposure(players, all).map(p => p.versus).sort((a,b) => a-b)
+    // In this legacy opener H sits out game one. Appearing ten times
+    // without a triple forces H to rest on games 1,4,7,10,13.
+    assert.deepEqual(versus, [5,5,10])
+    assert.equal(physical.triples.length, 0, 'avoid triples when they cannot improve exposure')
     assert.deepEqual(physical.counts, [10,10,10,10,10,10])
     assert.ok(physical.cap <= 5 && physical.spread <= 1)
     assert.ok(physical.doubles.reduce((sum, count) => sum + count, 0) <= 28)
   }
+})
+
+test('a retained HL vs MM opening still shares high opponents and protects every middle', async () => {
+  const { buildSchedule } = await scheduler
+  const players = roster('HMMMLL')
+  const previousRounds = [{ ...legacy15[1], status: 'active', score1: null, score2: null }]
+  const before = structuredClone(previousRounds)
+  const next = buildSchedule({ players, previousRounds, roundCount: 14, random: rng(19) })
+  const all = previousRounds.concat(next)
+  assert.deepEqual(previousRounds, before)
+  assert.deepEqual(exposure(players, all).map(p => p.versus).sort((a,b) => a-b), [6,7,7])
+  assert.deepEqual(checkPhysical(players, all).triples.map(t => t.id).sort(), [5,6])
 })
 
 test('legacy five-round append preserves the incumbent extra-slot recipients by ID', async () => {
@@ -158,19 +184,29 @@ test('optimized histories support repeated five-round append and suffix rebuild 
       const previousRounds = fresh.slice(0,retained), before = structuredClone(previousRounds)
       const added = buildSchedule({ players, previousRounds, roundCount:15-retained, random:rng(seed+retained) })
       assert.deepEqual(previousRounds, before)
-      const physical = checkPhysical(players, previousRounds.concat(added))
+      const all = previousRounds.concat(added)
+      const physical = checkPhysical(players, all)
+      assert.deepEqual(exposure(players, all).map(p => p.versus).sort((a,b) => a-b), [6,7,7])
       assert.deepEqual(physical.counts, [10,10,10,10,10,10])
       assert.ok(physical.cap <= 5 && physical.spread <= 1)
     }
     let history = fresh
-    for (let batch = 0; batch < 2; batch++) {
+    for (let batch = 0; batch < 3; batch++) {
       const before = structuredClone(history)
       const added = buildSchedule({ players, previousRounds:history, roundCount:5, random:rng(seed+31+batch) })
       assert.deepEqual(history, before)
       assert.equal(added.length,5)
       history = history.concat(added)
-      checkPhysical(players, history)
-      assert.ok(exposure(players, history).every(p => p.partners === 0))
+      const physical = checkPhysical(players, history)
+      assert.ok(physical.triples.filter(t => t.game >= before.length).length <= 1)
+      const loads = exposure(players, history)
+      assert.ok(loads.every(p => p.partners === 0))
+      const versus = loads.map(p => p.versus)
+      if (batch === 0) assert.deepEqual(versus.sort((a,b) => a-b), [8,9,9])
+      // Every retained batch constrains the next one. Check the best
+      // spread compatible with balanced quotas at all three endpoints.
+      assert.ok(Math.max(...versus) - Math.min(...versus) <= [1,2,4][batch])
+      assert.ok(physical.spread <= 2)
     }
   }
 })
@@ -185,7 +221,7 @@ test('only active HMMMLL players enter refinement, independent of roster order a
     const before = structuredClone(players)
     const rounds = buildSchedule({ players, roundCount:15, random:rng(seed) })
     const loads = exposure(active,rounds)
-    assert.deepEqual(loads.map(p => p.versus).sort((a, b) => a - b), [5, 5, 10])
+    assert.deepEqual(loads.map(p => p.versus).sort((a, b) => a - b), [6, 7, 7])
     assert.ok(loads.every(p => p.partners === 0))
     checkPhysical(players,rounds)
     assert.deepEqual(players,before)
